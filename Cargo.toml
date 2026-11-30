@@ -1,0 +1,18 @@
+[package]
+name = "lcms"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "ICC profile to sRGB transforms with strict resource limits, bit-exact with Little CMS 2.12. A port of the lcms2 core."
+publish = false
+exclude = ["tests/fuzz", "tests/parity"]
+
+[dependencies]
+
+# The tests build tables and run whole sample cubes; overflow checks and debug assertions stay on.
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+codegen-units = 1
