@@ -31,7 +31,7 @@ fn pixels(mode: &str) -> Vec<[u8; 3]> {
         q.extend((0..1u32 << 24).map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8]));
         return q;
     }
-    let small = mode == "small";
+    let small = mode == "small" || mode.starts_with("one:");
     if !small {
         for r in (0..=255).step_by(15) {
             for g in (0..=255).step_by(15) {
@@ -152,6 +152,13 @@ impl Run<'_> {
                     self.one('S', 0, NOOPT, f)?;
                     self.one('S', 1, 0, f)?;
                 }
+            }
+            // one:WAY:INTENT:FLAGS:rgb
+            one if one.starts_with("one:") => {
+                let part: Vec<&str> = one.split(':').collect();
+                let flags = u32::from_str_radix(part[3], 16).unwrap();
+                let way = part[1].chars().next().unwrap();
+                self.one(way, part[2].parse().unwrap(), flags, 0)?;
             }
             _ => {
                 let s = [

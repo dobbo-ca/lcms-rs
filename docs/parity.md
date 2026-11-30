@@ -33,7 +33,9 @@ A difference fails the gate. There is one excuse, the rule `unset-destination-bl
   and 437 (no black point of its own, no round trip) without a value in `*BlackPoint`.
   `ComputeConversion` (cmscnvrt.c 392-398) ignores that and uses its unset variable. A damaged LUT
   profile as the output, with black point compensation, gets there. This crate takes (0, 0, 0), as
-  the other failures of the detection do, so its result is the same on every host and run.
+  the other failures of the detection do, so its result is the same on every host and run. The
+  `mutated` part proves the unset read with MemorySanitizer on two profiles. The gate has not
+  needed the excuse so far: the C result was equal there too.
 - A CLUT with other than 1 or 3 inputs, and the `D2Bx` and `B2Dx` tags, are `Error::Unsupported`
   where lcms2 reads them. Two RGB profiles need the first only if both are malformed.
 - A `LinLerp1D` table of one entry: C reads one entry past the end with weight 0.

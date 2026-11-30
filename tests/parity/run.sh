@@ -42,24 +42,27 @@ gate() {
 # library for exactly this profile and combination, in ComputeConversion, on the variable
 # BlackPointOut that cmsDetectDestinationBlackPoint left unset; and the Rust result equals the result
 # of a C build in which such a variable is 0. Anything else fails the gate.
+unset_black_point() {
+    mode="one:$2:$3:$4:$5"
+    lcms-oracle-c-msan "$mode" "/tmp/p/mut/$1" > /dev/null 2> /tmp/p/msan.txt || true
+    zero=$(lcms-oracle-c-zero "$mode" "/tmp/p/mut/$1" | cut -f6)
+    echo "$1 $2 $3 $4 $5: C with 0 $zero, Rust $6" >> "$summary"
+    grep -q 'use-of-uninitialized-value' /tmp/p/msan.txt \
+        && grep -m1 '#0 ' /tmp/p/msan.txt | grep -q 'in ComputeConversion .*cmscnvrt\.c' \
+        && grep -q "allocation of 'BlackPointOut' in the stack frame" /tmp/p/msan.txt \
+        && [ "$zero" = "$6" ]
+}
 explain() {
     n=$(wc -l < /tmp/p/diffs)
     [ "$n" -le 100 ] || { echo "$n differences: too many to explain" >> "$summary"; status=1; return; }
     ok=0
     tab=$(printf '\t')
     while IFS="$tab" read -r file way intent flags fmt rust; do
-        mode="one:$way:$intent:$flags:$fmt"
-        lcms-oracle-c-msan "$mode" "/tmp/p/mut/$file" > /dev/null 2> /tmp/p/msan.txt || true
-        zero=$(lcms-oracle-c-zero "$mode" "/tmp/p/mut/$file" | cut -f6)
-        if grep -q 'use-of-uninitialized-value' /tmp/p/msan.txt \
-            && grep -m1 '#0 ' /tmp/p/msan.txt | grep -q 'in ComputeConversion .*cmscnvrt\.c' \
-            && grep -q "allocation of 'BlackPointOut' in the stack frame" /tmp/p/msan.txt \
-            && [ "$zero" = "$rust" ]; then
+        if unset_black_point "$file" "$way" "$intent" "$flags" "$fmt" "$rust"; then
             ok=$((ok + 1))
-            echo "unset-destination-black-point: $file $way $intent $flags $fmt ($(grep -m1 '#0 ' /tmp/p/msan.txt | sed 's/.* in //'); C with 0: $zero, Rust: $rust)" >> "$summary"
         else
             status=1
-            echo "UNEXPLAINED $file $way $intent $flags $fmt: Rust $rust, C with 0: $zero" >> "$summary"
+            echo "UNEXPLAINED" >> "$summary"
             head -12 /tmp/p/msan.txt >> "$summary"
         fi
         cp "/tmp/p/mut/$file" "$report/"
@@ -96,6 +99,15 @@ mutated)
     export ASAN_OPTIONS
     gate "Mutated profiles" small lcms-oracle-c-asan /tmp/p/mut.list soft
     explain
+    # The proof that the unset variable is real: MemorySanitizer stops the C library on these two.
+    # They are equal all the same, because the variable happens to be harmless there.
+    echo "## MemorySanitizer on the unset destination black point" >> "$summary"
+    for f in lut-v2-xyz-intents0-m3.icc lut-v2-xyz-intents1-m1.icc; do
+        unset_black_point "$f" F 1 2000 rgb "$(lcms-oracle one:F:1:2000:rgb "/tmp/p/mut/$f" | cut -f6)" \
+            || { status=1; echo "NOT CONFIRMED" >> "$summary"; }
+        cp "/tmp/p/mut/$f" "$report/"
+        cat /tmp/p/msan.txt >> "$summary"
+    done
     ;;
 *)
     exit 2
