@@ -19,6 +19,19 @@ Profiles (CC0). The last two are fetched in CI at pinned commits and are not in 
 The mutated set runs against a C build with AddressSanitizer. Where that build stops, the C library
 reads or writes out of bounds, so there is nothing to compare; those profiles are counted.
 
+Its automatic variables start at 0 (see the first difference below).
+
+## Differences
+
+- `cmsDetectDestinationBlackPoint` returns without a value when the profile has no usable round trip
+  or no usable input side (relative colorimetric with black point compensation, to a damaged LUT
+  profile). `ComputeConversion` then uses the unset variable. This crate takes (0, 0, 0). The
+  reference build of the mutated set starts all variables at 0, and then it agrees.
+- A CLUT with other than 1 or 3 inputs, and the `D2Bx` and `B2Dx` tags, are `Error::Unsupported`
+  where lcms2 reads them. Two RGB profiles need the first only if both are malformed.
+- A `LinLerp1D` table of one entry: C reads one entry past the end with weight 0.
+- `Limits`: a profile or a transform over the limits is an error.
+
 ## What the reference build is
 
 gcc of Debian bookworm, `-O2 -fno-strict-aliasing -ffp-contract=off`, no plugins, the default fast

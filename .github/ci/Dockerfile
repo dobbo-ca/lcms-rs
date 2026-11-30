@@ -38,7 +38,7 @@ RUN git clone --quiet --filter=blob:none --no-checkout https://github.com/mm2/Li
     && git checkout --quiet --detach bdd84663061bc4ae95ca70decff54f581e27f702 \
     && mkdir /corpus && cp /lcms2/testbed/*.icc /compact/profiles/*.icc /corpus/ && ls /corpus | wc -l
 RUN mkdir /b && cd /b && for v in off default asan; do \
-      case $v in off) f="-ffp-contract=off" ;; default) f= ;; asan) f="-ffp-contract=off -fsanitize=address -fno-omit-frame-pointer" ;; esac; \
+      case $v in off) f="-ffp-contract=off" ;; default) f= ;; asan) f="-ffp-contract=off -fsanitize=address -fno-omit-frame-pointer -ftrivial-auto-var-init=zero" ;; esac; \
       mkdir $v && (cd $v && for c in /lcms2/src/*.c; do echo "$c"; done | xargs -P 8 -n 1 gcc -O2 -fno-strict-aliasing $f -I/lcms2/include -c) \
         && ar rcs $v.a $v/*.o || exit 1; \
     done
