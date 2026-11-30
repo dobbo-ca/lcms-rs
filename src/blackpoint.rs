@@ -60,19 +60,19 @@ fn eval_lab(p: &Pipeline, lab: &Vec3) -> Vec3 {
     ]
 }
 
-/// `BlackPointAsDarkerColorant`; (0, 0, 0) when it fails.
-fn darker_colorant(p: &Profile, intent: Intent, b: &Budget) -> Result<Vec3> {
+/// `BlackPointAsDarkerColorant`. `None` when it fails; its result is (0, 0, 0) then.
+fn darker_colorant(p: &Profile, intent: Intent, b: &Budget) -> Result<Option<Vec3>> {
     if !is_intent_supported(p, intent) || p.space != RGB {
-        return Ok([0.0; 3]);
+        return Ok(None);
     }
     let Some(lut) = soft(chain(&[(Link::Icc(p), intent), (Link::Lab2, intent)], b))? else {
-        return Ok([0.0; 3]);
+        return Ok(None);
     };
     // Black is (0, 0, 0); PackLabDoubleFrom16 gives the v4 encoding.
     let w = lut.eval16(&[0; MAX_CHANNELS]);
     let l = f64::from(w[0]) / 655.35;
     let l = if l > 50.0 { 50.0 } else { l };
-    Ok(lab_to_xyz(&[l, 0.0, 0.0]))
+    Ok(Some(lab_to_xyz(&[l, 0.0, 0.0])))
 }
 
 /// The part that `cmsDetectBlackPoint` and `cmsDetectDestinationBlackPoint` share: v4 profiles with
@@ -82,7 +82,8 @@ fn v4_black(p: &Profile, intent: Intent, b: &Budget) -> Result<Option<Vec3>> {
         return Ok(None);
     }
     if p.is_matrix_shaper() {
-        return darker_colorant(p, Intent::RelativeColorimetric, b).map(Some);
+        let v = darker_colorant(p, Intent::RelativeColorimetric, b)?;
+        return Ok(Some(v.unwrap_or_default()));
     }
     Ok(Some(PERCEPTUAL_BLACK))
 }
@@ -91,7 +92,7 @@ fn v4_black(p: &Profile, intent: Intent, b: &Budget) -> Result<Option<Vec3>> {
 pub(crate) fn detect(p: &Profile, intent: Intent, b: &Budget) -> Result<Vec3> {
     match v4_black(p, intent, b)? {
         Some(v) => Ok(v),
-        None => darker_colorant(p, intent, b),
+        None => Ok(darker_colorant(p, intent, b)?.unwrap_or_default()),
     }
 }
 
@@ -126,8 +127,8 @@ fn root_of_fit(x: &[f64], y: &[f64]) -> f64 {
     c_max(0.0, c_min(50.0, rt))
 }
 
-/// `cmsDetectDestinationBlackPoint`. Where lcms2 leaves the result unset (no round trip), this
-/// gives (0, 0, 0).
+/// `cmsDetectDestinationBlackPoint`. Where lcms2 leaves the result unset (no black point of the
+/// profile as a source, or no round trip), this gives (0, 0, 0).
 pub(crate) fn detect_destination(p: &Profile, intent: Intent, b: &Budget) -> Result<Vec3> {
     if let Some(v) = v4_black(p, intent, b)? {
         return Ok(v);
@@ -137,8 +138,10 @@ pub(crate) fn detect_destination(p: &Profile, intent: Intent, b: &Budget) -> Res
     }
     let relative = intent == Intent::RelativeColorimetric;
     let initial = if relative {
-        // A failure there gives black too, see `darker_colorant`.
-        xyz_to_lab(&detect(p, intent, b)?)
+        match darker_colorant(p, intent, b)? {
+            Some(v) => xyz_to_lab(&v),
+            None => return Ok([0.0; 3]),
+        }
     } else {
         [0.0; 3]
     };
