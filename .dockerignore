@@ -1,0 +1,4 @@
+.git
+target
+tests/fuzz/target
+tests/fuzz/corpus
