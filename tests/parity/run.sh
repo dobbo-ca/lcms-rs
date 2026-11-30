@@ -100,7 +100,10 @@ mutated)
     gate "Mutated profiles" small lcms-oracle-c-asan /tmp/p/mut.list soft
     explain
     # The proof that the unset variable is real: MemorySanitizer stops the C library on these two.
-    # They are equal all the same, because the variable happens to be harmless there.
+    # They are equal all the same, because the variable happens to be harmless there. The
+    # MemorySanitizer of this clang does not start on the arm64 runners, so the proof is x86_64 only,
+    # and on arm64 no difference can be excused.
+    [ "$(uname -m)" = x86_64 ] || { cat "$summary"; exit $status; }
     echo "## MemorySanitizer on the unset destination black point" >> "$summary"
     for f in lut-v2-xyz-intents0-m3.icc lut-v2-xyz-intents1-m1.icc; do
         unset_black_point "$f" F 1 2000 rgb "$(lcms-oracle one:F:1:2000:rgb "/tmp/p/mut/$f" | cut -f6)" \
