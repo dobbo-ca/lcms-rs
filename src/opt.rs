@@ -3,7 +3,7 @@
 
 use crate::budget::Budget;
 use crate::curve::Curve;
-use crate::interp::{Clut, MAX_CHANNELS, tetrahedral16};
+use crate::interp::{Clut, MAX_CHANNELS};
 use crate::matrix::{Mat3, Vec3, is_float_identity, is_identity, per};
 use crate::num::{c_int, from_8_to_16, from_16_to_8, quantize_val, saturate_word};
 use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage};
@@ -24,22 +24,22 @@ pub(crate) enum Eval {
     /// A resampled CLUT.
     Clut(ClutEval),
     /// The float pipeline, per pixel.
-    Pipeline(Pipeline),
+    Pipeline(PipelineEval),
 }
+
+/// Entries of one table of [`Shaper::second`].
+const SECOND: usize = 16385;
 
 /// `MatShaper8Data`.
 #[derive(Debug)]
 pub(crate) struct Shaper {
-    /// Per input channel and value: the 1.14 value times each matrix row.
-    pub(crate) first: Vec<[[i32; 4]; 256]>,
+    /// Per input channel and value: the 1.14 value times each matrix row. 3 tables.
+    first: Vec<[[i32; 4]; 256]>,
     /// The offsets, with the rounding.
-    pub(crate) off: [i32; 4],
-    /// Per output channel: 1.14 to a byte, 16385 entries each.
-    pub(crate) second: Vec<u8>,
+    off: [i32; 4],
+    /// Per output channel: 1.14 to a byte. 3 tables.
+    second: Vec<[u8; SECOND]>,
 }
-
-/// Entries of one table of [`Shaper::second`].
-pub(crate) const SECOND: usize = 16385;
 
 impl Shaper {
     /// `SetMatShaper`.
@@ -70,15 +70,17 @@ impl Shaper {
             }
             first.push(t);
         }
-        let mut second = b.vec(3 * SECOND)?;
+        let mut second = b.vec(3)?;
         for c in c2.iter().take(3) {
-            for i in 0..SECOND {
+            let mut t = [0; SECOND];
+            for (i, o) in t.iter_mut().enumerate() {
                 // FillSecondShaper
                 let v = c.eval_float((i as f64 / 16384.0) as f32).clamp(0.0, 1.0);
-                second.push(from_16_to_8(saturate_word(f64::from(v) * 65535.0)));
+                *o = from_16_to_8(saturate_word(f64::from(v) * 65535.0));
             }
+            second.push(t);
         }
-        if first.len() != 3 || second.len() != 3 * SECOND {
+        if first.len() != 3 || second.len() != 3 {
             return Err(Error::Profile("matrix-shaper channels"));
         }
         let off = off
@@ -91,72 +93,160 @@ impl Shaper {
         })
     }
 
+    /// The function of one pixel.
     #[inline]
-    pub(crate) fn pixel(&self, p: [u8; 3]) -> [u8; 3] {
-        let [r, g, b] = [0, 1, 2].map(|i| &self.first[i][usize::from(p[i])]);
-        [0, 1, 2].map(|c| {
-            let l = r[c]
-                .wrapping_add(g[c])
-                .wrapping_add(b[c])
-                .wrapping_add(self.off[c])
-                >> 14;
-            self.second[c * SECOND + l.clamp(0, 16384) as usize]
-        })
+    pub(crate) fn pixel(&self) -> impl Fn([u8; 3]) -> [u8; 3] + '_ {
+        let first = self.first.first_chunk::<3>();
+        let second = self.second.first_chunk::<3>();
+        let off = self.off;
+        move |p| {
+            // `new` makes 3 tables of each.
+            let (Some(first), Some(second)) = (first, second) else {
+                return p;
+            };
+            let r = &first[0][usize::from(p[0])];
+            let g = &first[1][usize::from(p[1])];
+            let b = &first[2][usize::from(p[2])];
+            [0, 1, 2].map(|c| {
+                let l = r[c]
+                    .wrapping_add(g[c])
+                    .wrapping_add(b[c])
+                    .wrapping_add(off[c])
+                    >> 14;
+                second[c][l.clamp(0, 16384) as usize]
+            })
+        }
     }
 }
 
-/// `(node, next node, fraction)` of a byte on one input.
-pub(crate) type Node = (u32, u32, i32);
+/// A byte on one input of a [`ClutEval`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Node {
+    /// The table offset of the node below.
+    base: u32,
+    /// The fraction in the high half, the offset to the next node in the low half: in the order of
+    /// the keys, the axis with the largest fraction comes last.
+    key: u32,
+}
 
 /// A CLUT over bytes: `PrelinEval8`, `PrelinEval16` and the plain resampled CLUT.
 #[derive(Debug)]
 pub(crate) struct ClutEval {
-    pub(crate) clut: Clut,
-    /// 3 x 256.
-    pub(crate) nodes: Vec<Node>,
+    /// One entry longer than the grid, so that four entries can be read from each node.
+    clut: Clut,
+    nodes: Box<[[Node; 256]; 3]>,
     /// The kept curves after the CLUT.
-    pub(crate) post: Option<Vec<Arc<Curve>>>,
+    post: Option<Vec<Arc<Curve>>>,
 }
 
 impl ClutEval {
+    /// `clut` is a grid of 3 inputs and 3 outputs with room for one more entry.
     fn new(
-        clut: Clut,
+        mut clut: Clut,
         pre: Option<&[Arc<Curve>]>,
         post: Option<Vec<Arc<Curve>>>,
         b: &Budget,
     ) -> Result<Self> {
-        let mut nodes = b.vec(3 * 256)?;
-        for i in 0..3 {
-            for v in 0..=255 {
+        clut.table.push(0);
+        b.book(size_of::<[[Node; 256]; 3]>())?;
+        let mut nodes = Box::new([[Node::default(); 256]; 3]);
+        for (i, t) in nodes.iter_mut().enumerate() {
+            for (o, v) in t.iter_mut().zip(0..=255) {
                 let w = from_8_to_16(v);
                 let w = match pre {
                     Some(c) => c[i].eval16(w),
                     None => w,
                 };
-                nodes.push(clut.locate(i, w));
+                let (base, next, rest) = clut.locate(i, w);
+                // At most 49 * 49 * 3.
+                debug_assert!(next <= 0xffff);
+                *o = Node {
+                    base,
+                    key: (rest as u32) << 16 | next & 0xffff,
+                };
             }
         }
         Ok(Self { clut, nodes, post })
     }
 
-    /// The 16-bit output of a pixel.
+    /// The 16-bit output of a pixel. The same as `tetrahedral16` (cmsintrp.c, cmsopt.c): the path
+    /// through the cell goes along the axes in the order of their fractions, which a sort of the
+    /// keys gives without a branch.
     #[inline]
     pub(crate) fn words(&self, p: [u8; 3]) -> [u16; 3] {
-        let at = [0, 1, 2].map(|i| self.nodes[i * 256 + usize::from(p[i])]);
-        let base = (at[0].0 + at[1].0 + at[2].0) as usize;
-        let mut o = [0; 3];
-        tetrahedral16(
-            &self.clut.table[base..],
-            at.map(|a| a.1 as usize),
-            at.map(|a| a.2),
-            &mut o,
-        );
+        let x = self.nodes[0][usize::from(p[0])];
+        let y = self.nodes[1][usize::from(p[1])];
+        let z = self.nodes[2][usize::from(p[2])];
+        let (m, n) = (x.key.max(y.key), x.key.min(y.key));
+        let (hi, t) = (m.max(z.key), m.min(z.key));
+        let (mid, lo) = (n.max(t), n.min(t));
+        let i0 = (x.base + y.base + z.base) as usize;
+        let i1 = i0 + (hi & 0xffff) as usize;
+        let i2 = i1 + (mid & 0xffff) as usize;
+        let i3 = i2 + (lo & 0xffff) as usize;
+        let node = |i: usize| match self.clut.table.get(i..i + 4) {
+            Some(&[a, b, c, _]) => [a, b, c].map(i32::from),
+            // Not reached: every node has 4 entries.
+            _ => [0; 3],
+        };
+        let [p0, p1, p2, p3] = [node(i0), node(i1), node(i2), node(i3)];
+        let [r1, r2, r3] = [hi, mid, lo].map(|k| (k >> 16) as i32);
+        let mut o = [0, 1, 2].map(|c| {
+            let rest = (p1[c] - p0[c])
+                .wrapping_mul(r1)
+                .wrapping_add((p2[c] - p1[c]).wrapping_mul(r2))
+                .wrapping_add((p3[c] - p2[c]).wrapping_mul(r3))
+                .wrapping_add(0x8001);
+            p0[c].wrapping_add(rest.wrapping_add(rest >> 16) >> 16) as u16
+        });
         if let Some(c) = &self.post {
             for (o, c) in o.iter_mut().zip(c) {
                 *o = c.eval16(*o);
             }
         }
         o
+    }
+}
+
+/// The float pipeline over bytes. The first curves are tables: their input has 256 values.
+#[derive(Debug)]
+pub(crate) struct PipelineEval {
+    first: Vec<[f32; 256]>,
+    rest: Pipeline,
+}
+
+impl PipelineEval {
+    fn new(mut rest: Pipeline, b: &Budget) -> Result<Self> {
+        // From16ToFloat
+        let input = |v: u8| f32::from(from_8_to_16(v)) / 65535.0;
+        let curves = match rest.stages.first().map(|s| &s.kind) {
+            Some(Kind::Curves(c)) => Some(c.clone()),
+            _ => None,
+        };
+        let mut first = b.vec(3)?;
+        for i in 0..3 {
+            let mut t = [0.0; 256];
+            for (o, v) in t.iter_mut().zip(0..=255) {
+                *o = match curves.as_ref().and_then(|c| c.get(i)) {
+                    Some(c) => c.eval_float(input(v)),
+                    None => input(v),
+                };
+            }
+            first.push(t);
+        }
+        if curves.is_some() {
+            rest.stages.remove(0);
+        }
+        Ok(Self { first, rest })
+    }
+
+    fn pixel(&self, p: [u8; 3]) -> [u8; 3] {
+        let mut f: Floats = [0.0; MAX_CHANNELS];
+        for ((o, t), v) in f.iter_mut().zip(&self.first).zip(p) {
+            *o = t[usize::from(v)];
+        }
+        let o = self.rest.eval_float(&f);
+        [0, 1, 2].map(|i| from_16_to_8(saturate_word(f64::from(o[i]) * 65535.0)))
     }
 }
 
@@ -167,16 +257,9 @@ impl Eval {
         match self {
             Self::Identity => p,
             Self::Curves(t) => [0, 1, 2].map(|i| t[i][usize::from(p[i])]),
-            Self::Shaper(s) => s.pixel(p),
+            Self::Shaper(s) => s.pixel()(p),
             Self::Clut(c) => c.words(p).map(from_16_to_8),
-            Self::Pipeline(l) => {
-                let mut w = [0; MAX_CHANNELS];
-                for (o, v) in w.iter_mut().zip(p) {
-                    *o = from_8_to_16(v);
-                }
-                let o = l.eval16(&w);
-                [0, 1, 2].map(|i| from_16_to_8(o[i]))
-            }
+            Self::Pipeline(l) => l.pixel(p),
         }
     }
 }
@@ -251,7 +334,7 @@ pub(crate) fn optimize(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget
         return Ok(Eval::Identity);
     }
     if flags.contains(Flags::NOOPTIMIZE) {
-        return Ok(Eval::Pipeline(p));
+        return PipelineEval::new(p, b).map(Eval::Pipeline);
     }
     if p.stages.iter().all(|s| matches!(s.kind, Kind::Curves(_))) {
         return join_curves(&p, b);
@@ -354,10 +437,10 @@ fn grid_points(flags: Flags) -> u32 {
     }
 }
 
-/// `cmsStageSampleCLut16bit` with `XFormSampler16`.
+/// `cmsStageSampleCLut16bit` with `XFormSampler16`. The table has room for one more entry.
 fn sample(p: &Pipeline, grid: u32, b: &Budget) -> Result<Clut> {
     let dims = [grid; 3];
-    let mut t = b.vec(Clut::size(&dims, 3, 3)?)?;
+    let mut t = b.vec(Clut::size(&dims, 3, 3)? + 1)?;
     for i in 0..grid * grid * grid {
         let mut f: Floats = [0.0; MAX_CHANNELS];
         for (f, c) in f
@@ -510,4 +593,60 @@ fn resample(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget) -> Result
         fix_white(&mut e, pre.as_deref(), b)?;
     }
     Ok(Eval::Clut(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::interp::tetrahedral16;
+
+    fn random(s: &mut u64) -> u64 {
+        *s ^= *s << 13;
+        *s ^= *s >> 7;
+        *s ^= *s << 17;
+        *s
+    }
+
+    /// The byte CLUT against `tetrahedral16`, with random tables and curves.
+    #[test]
+    fn words_equal_the_reference() {
+        let b = Budget::new(1 << 26);
+        let mut s = 88_172_645_463_325_252;
+        for grid in [2, 3, 17, 33, 49] {
+            let n = grid * grid * grid * 3;
+            let mut t = b.vec(n as usize + 1).unwrap();
+            for _ in 0..n {
+                // Random, with many extreme values.
+                let v = random(&mut s);
+                t.push(match v >> 60 {
+                    0..4 => 0,
+                    4..8 => 0xffff,
+                    _ => v as u16,
+                });
+            }
+            let clut = Clut::new(t, [grid; 3], 3, 3, &b).unwrap();
+            let ramp = |k: u16| curve((0..=255).map(|v| v * 257 / k).collect(), &b).unwrap();
+            let curves = [ramp(1), ramp(2), ramp(3)];
+            for pre in [None, Some(&curves[..])] {
+                let e = ClutEval::new(clut.clone(), pre, None, &b).unwrap();
+                for k in 0..20_000 {
+                    let v = random(&mut s);
+                    let p = if k < 256 {
+                        [k as u8; 3]
+                    } else {
+                        [v as u8, (v >> 8) as u8, (v >> 16) as u8]
+                    };
+                    let at = [0, 1, 2].map(|i| {
+                        let w = from_8_to_16(p[i]);
+                        clut.locate(i, pre.map_or(w, |c| c[i].eval16(w)))
+                    });
+                    let base = at.iter().map(|a| a.0 as usize).sum::<usize>();
+                    let mut want = [0; 3];
+                    let step = at.map(|a| a.1 as usize);
+                    tetrahedral16(&clut.table[base..], step, at.map(|a| a.2), &mut want);
+                    assert_eq!(e.words(p), want, "{grid} {p:?}");
+                }
+            }
+        }
+    }
 }
