@@ -1,62 +1,105 @@
 #!/bin/sh
-# The parity gate, run in CI (see docs/parity.md).
-#   run.sh full REPORT     synthetic and public profiles, and mutations
-# Needs /usr/local/bin: lcms-gen, lcms-oracle-c, lcms-oracle-c-asan, lcms-oracle; /corpus: profiles.
+# One part of the parity gate, run in CI (see docs/parity.md).
+#   run.sh sample|full|mutated REPORT
+# Needs in /usr/local/bin: lcms-gen, lcms-oracle (Rust), lcms-oracle-c and its -default, -asan, -msan
+# and -zero builds; and /corpus with the public profiles.
 set -eu
+part=$1
 report=$2
 mkdir -p "$report" /tmp/p/synth /tmp/p/mut
 summary=$report/summary.md
-: > "$summary"
+echo "# $part, $(uname -m), $(grep -m1 -E 'model name|CPU part' /proc/cpuinfo | cut -d: -f2-)" > "$summary"
 lcms-gen synth /tmp/p/synth
 cp /corpus/*.icc /tmp/p/synth/
+ls /tmp/p/synth/*.icc > /tmp/p/all.list
 status=0
+# The subset for the slow unoptimised path.
+few='-(gamma2|para0-0|table1024|shape9|color1|grid9|model0|model2|model5|parts31|intents0)\.icc$'
 
-# each BIN MODE OUT: runs BIN on the files of stdin, 4 files per process.
+# each BIN MODE OUT: runs BIN on the files of stdin, 4 files per process, each with a time limit.
 each() {
     rm -rf "$3.d" && mkdir "$3.d"
-    xargs -P "$(nproc)" -n 4 sh -c 'bin=$0; mode=$1; out=$2; shift 2; "$bin" "$mode" "$@" > "$out/$(basename "$1").txt"' "$1" "$2" "$3.d" \
-        || echo "a process of $1 $2 failed" >> "$summary"
+    t0=$(date +%s)
+    xargs -P "$(nproc)" -n 4 sh -c 'bin=$0; mode=$1; out=$2; shift 2; timeout 1200 "$bin" "$mode" "$@" > "$out/$(basename "$1").txt" 2> /dev/null' "$1" "$2" "$3.d" \
+        || { echo "a process of $1 $2 failed or ran too long" >> "$summary"; status=1; }
     cat "$3.d"/*.txt > "$3"
     rm -rf "$3.d"
+    echo "$1 $2: $(($(date +%s) - t0)) s" >> "$summary"
 }
 
-# gate TITLE MODE CBIN LIST
+# gate TITLE MODE CBIN LIST [soft]: `soft` collects the differences in /tmp/p/diffs for `explain`.
 gate() {
     echo "## $1" >> "$summary"
-    date
     each "$3" "$2" /tmp/p/c.txt < "$4"
-    date
     each lcms-oracle "$2" /tmp/p/r.txt < "$4"
-    date
+    : > /tmp/p/diffs
     echo "$(wc -l < "$4") profiles" >> "$summary"
-    awk -f tests/parity/compare.awk /tmp/p/c.txt /tmp/p/r.txt >> "$summary" || status=1
+    awk -v soft="${5:-}" -f tests/parity/compare.awk /tmp/p/c.txt /tmp/p/r.txt >> "$summary" || status=1
     echo >> "$summary"
 }
 
-ls /tmp/p/synth/*.icc > /tmp/p/all.list
-gate "Sample of the cube, all intents and flags" sample lcms-oracle-c /tmp/p/all.list
-gate "All 2^24 colours to sRGB: HIGHRESPRECALC and no flags, all intents" full lcms-oracle-c /tmp/p/all.list
-grep -E -- '-(gamma2|para0-0|table1024|shape9|color1|grid9|model0|model2|model5|parts31|intents0)\.icc$|sRGB-v|Rec2020-v' /tmp/p/all.list > /tmp/p/noopt.list
-gate "All 2^24 colours to sRGB: NOOPTIMIZE, perceptual" full-noopt lcms-oracle-c /tmp/p/noopt.list
+# The only excuse for a difference, rule `unset-destination-black-point`: MemorySanitizer stops the C
+# library for exactly this profile and combination, in ComputeConversion, on the variable
+# BlackPointOut that cmsDetectDestinationBlackPoint left unset; and the Rust result equals the result
+# of a C build in which such a variable is 0. Anything else fails the gate.
+explain() {
+    n=$(wc -l < /tmp/p/diffs)
+    [ "$n" -le 100 ] || { echo "$n differences: too many to explain" >> "$summary"; status=1; return; }
+    ok=0
+    tab=$(printf '\t')
+    while IFS="$tab" read -r file way intent flags fmt rust; do
+        mode="one:$way:$intent:$flags:$fmt"
+        lcms-oracle-c-msan "$mode" "/tmp/p/mut/$file" > /dev/null 2> /tmp/p/msan.txt || true
+        zero=$(lcms-oracle-c-zero "$mode" "/tmp/p/mut/$file" | cut -f6)
+        if grep -q 'use-of-uninitialized-value' /tmp/p/msan.txt \
+            && grep -m1 '#0 ' /tmp/p/msan.txt | grep -q 'in ComputeConversion .*cmscnvrt\.c' \
+            && grep -q "allocation of 'BlackPointOut' in the stack frame" /tmp/p/msan.txt \
+            && [ "$zero" = "$rust" ]; then
+            ok=$((ok + 1))
+            echo "unset-destination-black-point: $file $way $intent $flags $fmt ($(grep -m1 '#0 ' /tmp/p/msan.txt | sed 's/.* in //'); C with 0: $zero, Rust: $rust)" >> "$summary"
+        else
+            status=1
+            echo "UNEXPLAINED $file $way $intent $flags $fmt: Rust $rust, C with 0: $zero" >> "$summary"
+            head -12 /tmp/p/msan.txt >> "$summary"
+        fi
+        cp "/tmp/p/mut/$file" "$report/"
+    done < /tmp/p/diffs
+    echo "Differences: $n, excused by the rule unset-destination-black-point: $ok." >> "$summary"
+}
 
-# Mutations of small profiles. The C side runs with AddressSanitizer: where it reads or writes out
-# of bounds there is nothing to compare with.
-find /tmp/p/synth -name '*.icc' -size -40k | sort > /tmp/p/small.list
-xargs lcms-gen mutate /tmp/p/mut 12 < /tmp/p/small.list
-find /tmp/p/mut -name '*.icc' | sort > /tmp/p/mut.list
-ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=1024
-export ASAN_OPTIONS
-gate "Mutated profiles" small lcms-oracle-c-asan /tmp/p/mut.list
-
-if [ -x /usr/local/bin/lcms-oracle-c-default ]; then
-    # Not a gate: how often a C build with the compiler's default contraction (fused multiply-add
-    # on arm64) differs from the reference build.
+case $part in
+sample)
+    gate "Sample of the cube, all intents and flags" sample lcms-oracle-c /tmp/p/all.list
+    # Not a gate: how often a C build with the compiler's default contraction (fused multiply-add on
+    # arm64) differs from the reference build.
     echo "## Information: gcc default -ffp-contract against off" >> "$summary"
-    grep -E -- '-(gamma2|para0-0|table1024|shape9|color1|grid9|model0|model2|model5|parts31|intents0)\.icc$' /tmp/p/all.list > /tmp/p/fp.list
-    each lcms-oracle-c sample /tmp/p/a.txt < /tmp/p/fp.list
-    each lcms-oracle-c-default sample /tmp/p/b.txt < /tmp/p/fp.list
-    sort /tmp/p/a.txt > /tmp/p/a.sorted && sort /tmp/p/b.txt > /tmp/p/b.sorted
-    echo "$(comm -23 /tmp/p/a.sorted /tmp/p/b.sorted | wc -l) of $(wc -l < /tmp/p/a.sorted) lines differ" >> "$summary"
-fi
+    grep -E -- "$few" /tmp/p/all.list > /tmp/p/few.list
+    for mode in sample full; do
+        each lcms-oracle-c $mode /tmp/p/a.txt < /tmp/p/few.list
+        each lcms-oracle-c-default $mode /tmp/p/b.txt < /tmp/p/few.list
+        sort /tmp/p/a.txt > /tmp/p/a.sorted && sort /tmp/p/b.txt > /tmp/p/b.sorted
+        echo "$mode: $(comm -23 /tmp/p/a.sorted /tmp/p/b.sorted | wc -l) of $(wc -l < /tmp/p/a.sorted) lines differ" >> "$summary"
+    done
+    ;;
+full)
+    gate "All 2^24 colours to sRGB: HIGHRESPRECALC and no flags, all intents" full lcms-oracle-c /tmp/p/all.list
+    grep -E -- "$few|/sRGB-v|/Rec2020-v" /tmp/p/all.list > /tmp/p/noopt.list
+    gate "All 2^24 colours to sRGB: NOOPTIMIZE, perceptual" full-noopt lcms-oracle-c /tmp/p/noopt.list
+    ;;
+mutated)
+    # Mutations of the small profiles. The C side runs with AddressSanitizer: where it reads or
+    # writes out of bounds there is nothing to compare with.
+    find /tmp/p/synth -name '*.icc' -size -40k | sort > /tmp/p/small.list
+    xargs lcms-gen mutate /tmp/p/mut 12 < /tmp/p/small.list
+    find /tmp/p/mut -name '*.icc' | sort > /tmp/p/mut.list
+    ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1:max_allocation_size_mb=1024
+    export ASAN_OPTIONS
+    gate "Mutated profiles" small lcms-oracle-c-asan /tmp/p/mut.list soft
+    explain
+    ;;
+*)
+    exit 2
+    ;;
+esac
 cat "$summary"
 exit $status

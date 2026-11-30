@@ -33,7 +33,7 @@ static size_t npix;
 // "full": all 2^24 pixels. "sample": a grid of 18^3, three ramps, the greys and random pixels.
 // "small": the ramps, the greys and fewer random pixels.
 static void make_pixels(const char *mode) {
-    int full = !strncmp(mode, "full", 4), small = !strcmp(mode, "small");
+    int full = !strncmp(mode, "full", 4), small = !strcmp(mode, "small") || !strncmp(mode, "one:", 4);
     size_t cap = full ? 1u << 24 : 18 * 18 * 18 + 4 * 256 + 32768;
     pixels = malloc(cap * 4);
     work = malloc(cap * 4);
@@ -104,6 +104,13 @@ static void run(const char *mode, const char *name, const uint8_t *d, size_t n) 
             for (unsigned k = 0; k < 5; k++) { one(name, d, n, 'F', i, S[k], 0); one(name, d, n, 'P', i, S[k], 0); }
         }
         for (int f = 1; f < 4; f++) { one(name, d, n, 'S', 0, HIGH, f); one(name, d, n, 'S', 0, NOOPT, f); one(name, d, n, 'S', 1, 0, f); }
+    } else if (!strncmp(mode, "one:", 4)) { // one:WAY:INTENT:FLAGS:FORMAT, the pixels of "small"
+        char way, fmt[8];
+        int intent, f = 0;
+        unsigned flags;
+        if (sscanf(mode + 4, "%c:%d:%x:%7s", &way, &intent, &flags, fmt) != 4) _exit(7);
+        while (f < 3 && strcmp(FMT[f], fmt)) f++;
+        one(name, d, n, way, intent, flags, f);
     } else { // small
         static const unsigned S[][2] = {{0, 0}, {0, HIGH}, {0, NOOPT}, {1, BPC}, {3, 0}, {2, PRE | POST}};
         for (unsigned k = 0; k < 6; k++) one(name, d, n, 'S', (int)S[k][0], S[k][1], 0);
@@ -122,7 +129,7 @@ int main(int argc, char **argv) {
         pid_t pid = fork();
         if (pid < 0) return 4;
         if (!pid) {
-            alarm(1200);
+            alarm(300);
             FILE *f = fopen(argv[i], "rb");
             if (!f) _exit(5);
             static uint8_t d[1 << 24];

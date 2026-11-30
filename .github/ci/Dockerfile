@@ -37,25 +37,39 @@ RUN git clone --quiet --filter=blob:none --no-checkout https://github.com/mm2/Li
     && git clone --quiet --filter=blob:none --no-checkout https://github.com/saucecontrol/Compact-ICC-Profiles /compact && cd /compact \
     && git checkout --quiet --detach bdd84663061bc4ae95ca70decff54f581e27f702 \
     && mkdir /corpus && cp /lcms2/testbed/*.icc /compact/profiles/*.icc /corpus/ && ls /corpus | wc -l
-RUN mkdir /b && cd /b && for v in off default asan; do \
-      case $v in off) f="-ffp-contract=off" ;; default) f= ;; asan) f="-ffp-contract=off -fsanitize=address -fno-omit-frame-pointer -ftrivial-auto-var-init=zero" ;; esac; \
-      mkdir $v && (cd $v && for c in /lcms2/src/*.c; do echo "$c"; done | xargs -P 8 -n 1 gcc -O2 -fno-strict-aliasing $f -I/lcms2/include -c) \
+# off: the reference. default: the compiler's contraction. asan, msan: AddressSanitizer,
+# MemorySanitizer (clang). zero: variables that C leaves unset are 0.
+RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-rt-14-dev && rm -rf /var/lib/apt/lists/* \
+    && mkdir /b && cd /b && for v in off default asan msan zero; do \
+      cc="gcc -O2 -fno-strict-aliasing"; \
+      case $v in \
+        off) f="-ffp-contract=off" ;; \
+        default) f= ;; \
+        asan) f="-ffp-contract=off -fsanitize=address -fno-omit-frame-pointer" ;; \
+        msan) cc="clang -O1 -g -fno-inline"; f="-ffp-contract=off -fsanitize=memory -fsanitize-memory-track-origins=2 -fno-omit-frame-pointer" ;; \
+        zero) f="-ffp-contract=off -ftrivial-auto-var-init=zero" ;; \
+      esac; \
+      mkdir $v && (cd $v && for c in /lcms2/src/*.c; do echo "$c"; done | xargs -P 8 -n 1 $cc $f -I/lcms2/include -c) \
         && ar rcs $v.a $v/*.o || exit 1; \
     done
 COPY tests/parity/c /c
 RUN cd /usr/local/bin && gcc -O2 -Wall -Wextra -o lcms-gen /c/gen.c -lm \
     && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c /c/oracle.c /b/off.a -lm -lpthread \
     && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-default /c/oracle.c /b/default.a -lm -lpthread \
-    && gcc -O2 -fsanitize=address -I/lcms2/include -o lcms-oracle-c-asan /c/oracle.c /b/asan.a -lm -lpthread
+    && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-zero /c/oracle.c /b/zero.a -lm -lpthread \
+    && gcc -O2 -fsanitize=address -I/lcms2/include -o lcms-oracle-c-asan /c/oracle.c /b/asan.a -lm -lpthread \
+    && clang -O1 -g -fsanitize=memory -fsanitize-memory-track-origins=2 -I/lcms2/include -o lcms-oracle-c-msan /c/oracle.c /b/msan.a -lm -lpthread
 
 # The gate (tests/parity/run.sh), native on each architecture. The stage does not fail on a
 # difference: the report is the build output, and the workflow fails on its status file.
 FROM src AS parity
-RUN apt-get update && apt-get install -y --no-install-recommends libasan8 && rm -rf /var/lib/apt/lists/*
-COPY --from=c-oracle /usr/local/bin/lcms-gen /usr/local/bin/lcms-oracle-c /usr/local/bin/lcms-oracle-c-default /usr/local/bin/lcms-oracle-c-asan /usr/local/bin/
+RUN apt-get update && apt-get install -y --no-install-recommends libasan8 llvm && rm -rf /var/lib/apt/lists/*
+ENV MSAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer
+COPY --from=c-oracle /usr/local/bin/ /usr/local/bin/
 COPY --from=c-oracle /corpus /corpus
 RUN cargo build --locked --release --example oracle && cp target/release/examples/oracle /usr/local/bin/lcms-oracle
-RUN mkdir -p /report && { sh tests/parity/run.sh full /report; echo $? > /report/status; }
+ARG PART=sample
+RUN mkdir -p /report && { sh tests/parity/run.sh $PART /report; echo $? > /report/status; }
 
 FROM scratch AS parity-report
 COPY --from=parity /report /

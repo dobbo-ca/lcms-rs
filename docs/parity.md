@@ -19,14 +19,21 @@ Profiles (CC0). The last two are fetched in CI at pinned commits and are not in 
 The mutated set runs against a C build with AddressSanitizer. Where that build stops, the C library
 reads or writes out of bounds, so there is nothing to compare; those profiles are counted.
 
-Its automatic variables start at 0 (see the first difference below).
+A difference fails the gate. There is one excuse, the rule `unset-destination-black-point` of
+`run.sh`, for the mutated set only. It needs all of these, for that profile and combination:
+
+1. MemorySanitizer stops a build of the C library with a use of an uninitialised value.
+2. The top frame is `ComputeConversion` (cmscnvrt.c, the comparison at line 395), and the origin is its
+   variable `BlackPointOut`.
+3. The Rust result equals the result of a C build in which such variables are 0.
 
 ## Differences
 
-- `cmsDetectDestinationBlackPoint` returns without a value when the profile has no usable round trip
-  or no usable input side (relative colorimetric with black point compensation, to a damaged LUT
-  profile). `ComputeConversion` then uses the unset variable. This crate takes (0, 0, 0). The
-  reference build of the mutated set starts all variables at 0, and then it agrees.
+- `unset-destination-black-point`: `cmsDetectDestinationBlackPoint` (cmssamp.c) returns at lines 417
+  and 437 (no black point of its own, no round trip) without a value in `*BlackPoint`.
+  `ComputeConversion` (cmscnvrt.c 392-398) ignores that and uses its unset variable. A damaged LUT
+  profile as the output, with black point compensation, gets there. This crate takes (0, 0, 0), as
+  the other failures of the detection do, so its result is the same on every host and run.
 - A CLUT with other than 1 or 3 inputs, and the `D2Bx` and `B2Dx` tags, are `Error::Unsupported`
   where lcms2 reads them. Two RGB profiles need the first only if both are malformed.
 - A `LinLerp1D` table of one entry: C reads one entry past the end with weight 0.
