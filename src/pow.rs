@@ -13,7 +13,10 @@ const fn hex_float(s: &[u8], at: &mut usize) -> f64 {
     if neg {
         i += 1;
     }
-    assert!(s[i] == b'0' && s[i + 1] == b'x' && s[i + 2] == b'1' && s[i + 3] == b'.');
+    assert!(s[i] == b'0' && s[i + 1] == b'x' && s[i + 3] == b'.');
+    // The lead digit is 1, or 0 for the value 0.
+    let lead = hex_digit(s[i + 2]);
+    assert!(lead <= 1);
     i += 4;
     let mut mant = 0u64;
     let mut digits = 0;
@@ -36,6 +39,10 @@ const fn hex_float(s: &[u8], at: &mut usize) -> f64 {
         e = -e;
     }
     *at = i;
+    if lead == 0 {
+        assert!(mant == 0);
+        return 0.0;
+    }
     f64::from_bits((neg as u64) << 63 | ((e + 1023) as u64) << 52 | mant)
 }
 
