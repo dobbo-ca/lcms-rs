@@ -10,7 +10,7 @@
 6. `pow` is a port (musl), not the libm of the host, so the tables do not depend on the host.
 7. The reference build has `-ffp-contract=off` (parity.md). The compiler default differs on arm64
    only, and only in how it rounds intermediate values.
-8. No parsed tags are kept in a `Profile`; black point detection reads its tags again. That costs a
-   few percent of the time to make a transform and keeps a `Profile` small and immutable.
+8. No parsed tags are kept in a `Profile`; black point detection reads its tags again. That
+   costs time when a transform is made, and keeps a `Profile` small and immutable.
 9. The one-pixel cache of lcms2 is not ported. It cannot change a result.
 10. Gray profiles and gray pixels are a later step, if they are wanted.
