@@ -9,6 +9,7 @@ use crate::profile::{
     GRAY, LAB, Profile, T_LUT16, WHITE, XYZ,
 };
 use crate::{Error, Intent, Result};
+use std::array::from_fn;
 
 /// `Device2PCS16`, `PCS2Device16`.
 pub(crate) const DEVICE_TO_PCS: [u32; 4] = [A2B0, A2B1, A2B2, A2B1];
@@ -202,14 +203,14 @@ fn lab_lut(link: &Link<'_>) -> Result<Pipeline> {
 
 /// `ComputeBlackPointCompensation`.
 fn black_compensation(black_in: &Vec3, black_out: &Vec3) -> (Mat3, Vec3) {
-    let mut m = [[0.0; 3]; 3];
-    let mut off = [0.0; 3];
-    for i in 0..3 {
-        let t = black_in[i] - D50[i];
-        m[i][i] = (black_out[i] - D50[i]) / t;
-        off[i] = -D50[i] * (black_out[i] - black_in[i]) / t;
-    }
-    (m, off)
+    let t: Vec3 = from_fn(|i| black_in[i] - D50[i]);
+    let scale = from_fn(|i| (black_out[i] - D50[i]) / t[i]);
+    let off = from_fn(|i| -D50[i] * (black_out[i] - black_in[i]) / t[i]);
+    (diagonal(scale), off)
+}
+
+fn diagonal([x, y, z]: Vec3) -> Mat3 {
+    [[x, 0.0, 0.0], [0.0, y, 0.0], [0.0, 0.0, z]]
 }
 
 /// `ComputeConversion`, with the observer fully adapted (the lcms2 default).
@@ -224,10 +225,7 @@ fn conversion(
     if let (Link::Icc(from), Link::Icc(to)) = (from, to) {
         if intent == Intent::AbsoluteColorimetric {
             let (i, o) = (media_white(from), media_white(to));
-            m = [[0.0; 3]; 3];
-            for k in 0..3 {
-                m[k][k] = i[k] / o[k];
-            }
+            m = diagonal(from_fn(|k| i[k] / o[k]));
         } else if bpc {
             let i = blackpoint::detect(from, intent, b)?;
             let o = blackpoint::detect_destination(to, intent, b)?;
@@ -253,9 +251,7 @@ fn is_empty_layer(m: &Mat3, off: &Vec3) -> bool {
 
 /// `AddConversion`.
 fn add_conversion(p: &mut Pipeline, from: u32, to: u32, m: &Mat3, off: &Vec3) -> Result<()> {
-    let layer = || {
-        (!is_empty_layer(m, off)).then(|| Stage::matrix(Matrix::three(m, Some(*off))))
-    };
+    let layer = || (!is_empty_layer(m, off)).then(|| Stage::matrix(Matrix::three(m, Some(*off))));
     match (from, to) {
         (XYZ, XYZ) => {
             if let Some(s) = layer() {

@@ -2,9 +2,7 @@
 
 use crate::budget::Budget;
 use crate::interp::MAX_CHANNELS;
-use crate::link::{
-    Link, PCS_TO_DEVICE, is_clut, is_intent_supported, is_v4, link, soft,
-};
+use crate::link::{Link, PCS_TO_DEVICE, is_clut, is_intent_supported, is_v4, link, soft};
 use crate::matrix::{Vec3, solve};
 use crate::opt::pre_optimize;
 use crate::pipeline::{Pipeline, lab_to_xyz, xyz_to_lab};
@@ -159,7 +157,7 @@ pub(crate) fn detect_destination(p: &Profile, intent: Intent, b: &Budget) -> Res
         out_ramp[l] = c_min(out_ramp[l], out_ramp[l + 1]);
     }
     let (min_l, max_l) = (out_ramp[0], out_ramp[255]);
-    if !(min_l < max_l) {
+    if min_l.partial_cmp(&max_l) != Some(std::cmp::Ordering::Less) {
         return Ok([0.0; 3]);
     }
     if relative {
@@ -200,7 +198,10 @@ mod tests {
         let b = Budget::new(1 << 24);
         let p = Profile::srgb(&Limits::default()).unwrap();
         for i in [Intent::Perceptual, Intent::RelativeColorimetric] {
-            for v in [detect(&p, i, &b).unwrap(), detect_destination(&p, i, &b).unwrap()] {
+            for v in [
+                detect(&p, i, &b).unwrap(),
+                detect_destination(&p, i, &b).unwrap(),
+            ] {
                 assert!(v.iter().all(|v| v.abs() < 1e-9), "{v:?}");
             }
         }
@@ -208,7 +209,7 @@ mod tests {
 
     #[test]
     fn fit() {
-        // y = (x - 10)^2 / 100: the root is double, so the discriminant is near 0.
+        // Roots 5 and 10; the larger one is the answer.
         let x: [f64; 20] = std::array::from_fn(|i| 20.0 + i as f64);
         let y = x.map(|x| (x - 10.0) * (x - 5.0) / 100.0);
         assert!((root_of_fit(&x, &y) - 10.0).abs() < 1e-3);

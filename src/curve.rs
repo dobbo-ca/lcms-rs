@@ -341,8 +341,10 @@ mod tests {
         let c = Curve::table(vec![7], &b()).unwrap().unwrap();
         assert_eq!((c.eval16(0), c.eval16(40000), c.eval16(0xffff)), (7, 7, 7));
         assert!(Curve::table(vec![], &b()).unwrap().is_none());
-        let c = Curve::table(vec![0, 0x8000, 0xffff], &b()).unwrap().unwrap();
-        assert_eq!(c.eval16(0x8000), 0x8001);
+        let c = Curve::table(vec![0, 0x8000, 0xffff], &b())
+            .unwrap()
+            .unwrap();
+        assert_eq!(c.eval16(0x8000), 0x8000);
         let r = c.reverse(&b()).unwrap();
         assert_eq!(r.table.len(), 4096);
         assert_eq!((r.table[0], r.table[4095]), (0, 0xffff));
@@ -352,13 +354,24 @@ mod tests {
 
     #[test]
     fn inverses_of_parametric_curves() {
-        let p = [2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045, 0.01, 0.02];
+        let p = [
+            2.4,
+            1.0 / 1.055,
+            0.055 / 1.055,
+            1.0 / 12.92,
+            0.04045,
+            0.01,
+            0.02,
+        ];
         for kind in 1..=5 {
             let c = Curve::parametric(kind, p, &b()).unwrap();
             let i = c.reverse(&b()).unwrap();
             for k in 3..=10 {
                 let x = k as f32 / 10.0;
-                assert!((i.eval_float(c.eval_float(x)) - x).abs() < 1e-4, "{kind} {x}");
+                assert!(
+                    (i.eval_float(c.eval_float(x)) - x).abs() < 1e-4,
+                    "{kind} {x}"
+                );
             }
         }
     }

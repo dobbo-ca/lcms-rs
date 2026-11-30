@@ -40,10 +40,11 @@ const fn hex_float(s: &[u8], at: &mut usize) -> f64 {
 }
 
 const fn hex_digit(c: u8) -> u64 {
-    match c {
-        b'0'..=b'9' => (c - b'0') as u64,
-        b'a'..=b'f' => (c - b'a') as u64 + 10,
-        _ => panic!("hex digit"),
+    assert!(c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
+    if c <= b'9' {
+        (c - b'0') as u64
+    } else {
+        (c - b'a') as u64 + 10
     }
 }
 
@@ -357,7 +358,18 @@ mod tests {
     fn close_to_host() {
         let mut differ = 0u32;
         let mut n = 0u32;
-        for y in [1.0 / 3.0, 1.8, 1.0 / 1.8, 2.2, 2.19921875, 1.0 / 2.4, 2.4, 0.45, 5.0, 0.01] {
+        for y in [
+            1.0 / 3.0,
+            1.8,
+            1.0 / 1.8,
+            2.2,
+            2.19921875,
+            1.0 / 2.4,
+            2.4,
+            0.45,
+            5.0,
+            0.01,
+        ] {
             for i in 0..=4095u32 {
                 for s in [1.0, 1.0 / 1.055, 3.0] {
                     let x = f64::from(i) / 4095.0 * s;

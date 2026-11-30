@@ -63,8 +63,11 @@ impl Matrix {
     /// The 3 x 3 form.
     pub(crate) fn mat3(&self) -> Option<Mat3> {
         let m = &self.m;
-        (self.rows == 3 && self.cols == 3)
-            .then_some([[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]])
+        (self.rows == 3 && self.cols == 3).then_some([
+            [m[0], m[1], m[2]],
+            [m[3], m[4], m[5]],
+            [m[6], m[7], m[8]],
+        ])
     }
 }
 

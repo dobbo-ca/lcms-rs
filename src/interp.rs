@@ -172,7 +172,13 @@ mod tests {
     fn identity_grid_2() {
         let c = identity(2);
         let mut out = [0; 3];
-        for v in [[0, 0, 0], [0xffff; 3], [0xffff, 0, 1], [1, 2, 3], [0x8000, 0x1234, 0xfffe]] {
+        for v in [
+            [0, 0, 0],
+            [0xffff; 3],
+            [0xffff, 0, 1],
+            [1, 2, 3],
+            [0x8000, 0x1234, 0xfffe],
+        ] {
             for tri in [false, true] {
                 c.eval16(tri, &v, &mut out);
                 for (a, b) in v.iter().zip(out) {

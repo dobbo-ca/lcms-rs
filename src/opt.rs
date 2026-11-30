@@ -6,7 +6,7 @@ use crate::curve::Curve;
 use crate::interp::{Clut, MAX_CHANNELS, tetrahedral16};
 use crate::matrix::{Mat3, Vec3, is_float_identity, is_identity, per};
 use crate::num::{c_int, from_8_to_16, from_16_to_8, quantize_val, saturate_word};
-use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage, Words};
+use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage};
 use crate::{Error, Flags, Intent, Result};
 use std::sync::Arc;
 
@@ -74,16 +74,16 @@ impl Shaper {
         for c in c2.iter().take(3) {
             for i in 0..SECOND {
                 // FillSecondShaper
-                let v = c.eval_float((i as f64 / 16384.0) as f32);
-                let v = if v < 0.0 { 0.0 } else { v };
-                let v = if v > 1.0 { 1.0 } else { v };
+                let v = c.eval_float((i as f64 / 16384.0) as f32).clamp(0.0, 1.0);
                 second.push(from_16_to_8(saturate_word(f64::from(v) * 65535.0)));
             }
         }
         if first.len() != 3 || second.len() != 3 * SECOND {
             return Err(Error::Profile("matrix-shaper channels"));
         }
-        let off = off.unwrap_or_default().map(|v| fixed(v).wrapping_add(0x2000));
+        let off = off
+            .unwrap_or_default()
+            .map(|v| fixed(v).wrapping_add(0x2000));
         Ok(Self {
             first,
             off: [off[0], off[1], off[2], 0],
@@ -222,8 +222,7 @@ fn multiply_matrix(p: &mut Pipeline) -> bool {
         let res = per(&b, &a);
         p.stages.drain(i..i + 2);
         if !is_float_identity(&res) {
-            p.stages
-                .insert(i, Stage::matrix(Matrix::three(&res, None)));
+            p.stages.insert(i, Stage::matrix(Matrix::three(&res, None)));
         }
         any = true;
     }
@@ -246,12 +245,7 @@ pub(crate) fn pre_optimize(p: &mut Pipeline) {
 }
 
 /// `_cmsOptimizePipeline` for 8-bit RGB formats.
-pub(crate) fn optimize(
-    mut p: Pipeline,
-    intent: Intent,
-    flags: Flags,
-    b: &Budget,
-) -> Result<Eval> {
+pub(crate) fn optimize(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget) -> Result<Eval> {
     pre_optimize(&mut p);
     if p.stages.is_empty() {
         return Ok(Eval::Identity);
@@ -366,29 +360,30 @@ fn sample(p: &Pipeline, grid: u32, b: &Budget) -> Result<Clut> {
     let mut t = b.vec(Clut::size(&dims, 3, 3)?)?;
     for i in 0..grid * grid * grid {
         let mut f: Floats = [0.0; MAX_CHANNELS];
-        for (f, c) in f.iter_mut().zip([i / (grid * grid), i / grid % grid, i % grid]) {
+        for (f, c) in f
+            .iter_mut()
+            .zip([i / (grid * grid), i / grid % grid, i % grid])
+        {
             *f = (f64::from(quantize_val(c, grid)) / 65535.0) as f32;
         }
         let o = p.eval_float(&f);
-        t.extend(o[..3].iter().map(|&v| saturate_word(f64::from(v) * 65535.0)));
+        t.extend(
+            o[..3]
+                .iter()
+                .map(|&v| saturate_word(f64::from(v) * 65535.0)),
+        );
     }
     Clut::new(t, dims, 3, 3, b)
 }
 
 /// `FixWhiteMisalignment` and `PatchLUT`: white in gives white out.
 fn fix_white(e: &mut ClutEval, pre: Option<&[Arc<Curve>]>, b: &Budget) -> Result<()> {
-    for o in e.words([255; 3]) {
-        // WhitesAreEqual
-        if 0xffff - i32::from(o) > 0xf000 {
-            return Ok(());
-        }
-        if o != 0xffff {
-            break;
-        }
-        // All equal: PatchLUT would change nothing that the check does not see.
-    }
-    if e.words([255; 3]) == [0xffff; 3] {
-        return Ok(());
+    // WhitesAreEqual: the first channel that differs decides, and a very large difference counts
+    // as equal.
+    match e.words([255; 3]).into_iter().find(|&o| o != 0xffff) {
+        None => return Ok(()),
+        Some(o) if 0xffff - i32::from(o) > 0xf000 => return Ok(()),
+        Some(_) => {}
     }
     let mut index = 0;
     for i in 0..3 {
@@ -516,6 +511,3 @@ fn resample(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget) -> Result
     }
     Ok(Eval::Clut(e))
 }
-
-/// The 16-bit black-in value, kept so the type is used in one place only.
-pub(crate) fn _words(_: &Words) {}

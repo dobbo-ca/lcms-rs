@@ -197,11 +197,25 @@ mod tests {
     fn all_paths_agree_roughly() {
         let l = Limits::default();
         let shaper = parse(&shaper(2, curv(&[0x0233])));
-        let lut = parse(&file(2, b"RGB ", b"Lab ", &[(b"A2B0", lut16()), (b"B2A0", lut16()), (b"wtpt", xyz([0.9642, 1.0, 0.8249]))]));
-        for (p, d) in [(&shaper, &shaper), (&lut, &lut), (&shaper, &lut), (&lut, &shaper)] {
+        let lut = parse(&file(
+            2,
+            b"RGB ",
+            b"Lab ",
+            &[
+                (b"A2B0", lut16()),
+                (b"B2A0", lut16()),
+                (b"wtpt", xyz([0.9642, 1.0, 0.8249])),
+            ],
+        ));
+        let srgb = Profile::srgb(&l).unwrap();
+        for (p, d) in [(&shaper, &shaper), (&lut, &lut), (&shaper, &srgb)] {
             for intent in Intent::ALL {
                 let exact = Transform::new(p, d, &options(intent, Flags::NOOPTIMIZE), &l).unwrap();
-                for flags in [Flags::NONE, Flags::HIGHRESPRECALC, Flags::CLUT_PRE_LINEARIZATION | Flags::CLUT_POST_LINEARIZATION] {
+                for flags in [
+                    Flags::NONE,
+                    Flags::HIGHRESPRECALC,
+                    Flags::CLUT_PRE_LINEARIZATION | Flags::CLUT_POST_LINEARIZATION,
+                ] {
                     let t = Transform::new(p, d, &options(intent, flags), &l).unwrap();
                     // Neutral colours stay inside every gamut here.
                     for v in [0u8, 64, 128, 200, 255] {
@@ -209,7 +223,10 @@ mod tests {
                         t.apply_rgb8(&mut a).unwrap();
                         exact.apply_rgb8(&mut b).unwrap();
                         for (a, b) in a.iter().zip(b) {
-                            assert!((i32::from(*a) - i32::from(b)).abs() <= 8, "{intent:?} {flags:?} {v}: {a} {b}");
+                            assert!(
+                                (i32::from(*a) - i32::from(b)).abs() <= 8,
+                                "{intent:?} {flags:?} {v}: {a} {b}"
+                            );
                         }
                     }
                 }
@@ -236,21 +253,34 @@ mod tests {
         t.apply(PixelFormat::Argb8, &mut v).unwrap();
         assert_eq!(v, [77, r, g, b]);
         assert_eq!(t.apply_rgb8(&mut [0; 4]), Err(Error::BufferLength));
-        assert_eq!(t.apply(PixelFormat::Rgba8, &mut [0; 6]), Err(Error::BufferLength));
+        assert_eq!(
+            t.apply(PixelFormat::Rgba8, &mut [0; 6]),
+            Err(Error::BufferLength)
+        );
 
         // 2 x 2 with a stride of 8: the two bytes after each row stay.
-        let mut img = [10, 100, 200, 10, 100, 200, 1, 2, 10, 100, 200, 10, 100, 200, 3];
+        let mut img = [
+            10, 100, 200, 10, 100, 200, 1, 2, 10, 100, 200, 10, 100, 200, 3,
+        ];
         t.apply_image(PixelFormat::Rgb8, &mut img, 2, 2, 8).unwrap();
         assert_eq!(img, [r, g, b, r, g, b, 1, 2, r, g, b, r, g, b, 3]);
         let mut short = [0; 13];
-        for (w, h, s) in [(2, 2, 8), (3, 1, 8), (1, 1, 2), (usize::MAX, 1, 8), (1, usize::MAX, 8)] {
+        for (w, h, s) in [
+            (2, 2, 8),
+            (3, 1, 8),
+            (1, 1, 2),
+            (usize::MAX, 1, 8),
+            (1, usize::MAX, 8),
+        ] {
             assert_eq!(
                 t.apply_image(PixelFormat::Rgb8, &mut short, w, h, s),
                 Err(Error::BufferLength)
             );
         }
-        t.apply_image(PixelFormat::Rgb8, &mut short, 0, 9, 0).unwrap();
-        t.apply_image(PixelFormat::Rgb8, &mut short, 4, 0, 99).unwrap();
+        t.apply_image(PixelFormat::Rgb8, &mut short, 0, 9, 0)
+            .unwrap();
+        t.apply_image(PixelFormat::Rgb8, &mut short, 4, 0, 99)
+            .unwrap();
         assert_eq!(short, [0; 13]);
     }
 

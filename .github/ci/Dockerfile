@@ -24,3 +24,14 @@ RUN cargo test --locked --no-fail-fast
 # Native arm64 tests, built on an arm64 runner.
 FROM src AS arm64
 RUN cargo test --locked --no-fail-fast
+
+# Fuzzing (fuzz.yml): nightly and cargo-fuzz, with the targets built into the image (with
+# AddressSanitizer, the cargo-fuzz default). The workflow runs it with `docker create` + `docker start`,
+# so a build cache hit cannot skip the fuzzing.
+FROM toolchain AS fuzz-tools
+RUN rustup toolchain install nightly-2026-11-15 --profile minimal \
+    && cargo install cargo-fuzz --locked --version 0.13.1
+
+FROM fuzz-tools AS fuzz
+COPY . .
+RUN cargo +nightly-2026-11-15 fuzz build --fuzz-dir tests/fuzz

@@ -21,12 +21,10 @@ const fn sig(s: &[u8; 4]) -> u32 {
 /// Colour spaces.
 pub(crate) const RGB: u32 = sig(b"RGB ");
 pub(crate) const GRAY: u32 = sig(b"GRAY");
-pub(crate) const CMYK: u32 = sig(b"CMYK");
 pub(crate) const XYZ: u32 = sig(b"XYZ ");
 pub(crate) const LAB: u32 = sig(b"Lab ");
 /// Device classes.
 pub(crate) const CLASS_DISPLAY: u32 = sig(b"mntr");
-pub(crate) const CLASS_OUTPUT: u32 = sig(b"prtr");
 pub(crate) const CLASS_LINK: u32 = sig(b"link");
 pub(crate) const CLASS_ABSTRACT: u32 = sig(b"abst");
 pub(crate) const CLASS_NAMED: u32 = sig(b"nmcl");
@@ -37,18 +35,8 @@ pub(crate) const A2B2: u32 = sig(b"A2B2");
 pub(crate) const B2A0: u32 = sig(b"B2A0");
 pub(crate) const B2A1: u32 = sig(b"B2A1");
 pub(crate) const B2A2: u32 = sig(b"B2A2");
-pub(crate) const D2B: [u32; 4] = [
-    sig(b"D2B0"),
-    sig(b"D2B1"),
-    sig(b"D2B2"),
-    sig(b"D2B3"),
-];
-pub(crate) const B2D: [u32; 4] = [
-    sig(b"B2D0"),
-    sig(b"B2D1"),
-    sig(b"B2D2"),
-    sig(b"B2D3"),
-];
+pub(crate) const D2B: [u32; 4] = [sig(b"D2B0"), sig(b"D2B1"), sig(b"D2B2"), sig(b"D2B3")];
+pub(crate) const B2D: [u32; 4] = [sig(b"B2D0"), sig(b"B2D1"), sig(b"B2D2"), sig(b"B2D3")];
 pub(crate) const COLORANTS: [u32; 3] = [sig(b"rXYZ"), sig(b"gXYZ"), sig(b"bXYZ")];
 pub(crate) const CURVES: [u32; 3] = [sig(b"rTRC"), sig(b"gTRC"), sig(b"bTRC")];
 pub(crate) const GRAY_TRC: u32 = sig(b"kTRC");
@@ -200,9 +188,7 @@ impl Profile {
     pub(crate) fn has(&self, sig: u32) -> bool {
         match &self.body {
             Body::File { tags, .. } => tags.iter().any(|t| t.sig == sig),
-            Body::Srgb { .. } => {
-                sig == WHITE || COLORANTS.contains(&sig) || CURVES.contains(&sig)
-            }
+            Body::Srgb { .. } => sig == WHITE || COLORANTS.contains(&sig) || CURVES.contains(&sig),
         }
     }
 
@@ -341,11 +327,7 @@ const SHORT: Error = Error::Profile("LUT data");
 
 /// The head of `mft1` and `mft2`: inputs, outputs, grid, matrix.
 fn read_lut_head(io: &mut Io) -> Option<(usize, usize, u8, [f64; 9])> {
-    let head = (
-        usize::from(io.u8()?),
-        usize::from(io.u8()?),
-        io.u8()?,
-    );
+    let head = (usize::from(io.u8()?), usize::from(io.u8()?), io.u8()?);
     io.u8()?;
     Some((head.0, head.1, head.2, io.s15f16s()?))
 }
@@ -552,7 +534,12 @@ pub(crate) mod tests {
     use super::*;
 
     /// A profile file with the given tags (the data of equal tags is shared).
-    pub(crate) fn file(version: u8, space: &[u8; 4], pcs: &[u8; 4], tags: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn file(
+        version: u8,
+        space: &[u8; 4],
+        pcs: &[u8; 4],
+        tags: &[(&[u8; 4], Vec<u8>)],
+    ) -> Vec<u8> {
         let mut out = vec![0u8; 128];
         out[8] = version;
         out[12..16].copy_from_slice(b"mntr");
@@ -683,12 +670,18 @@ pub(crate) mod tests {
             max_profile: 100,
             ..l
         };
-        assert_eq!(Profile::parse(&good, &small).unwrap_err(), Error::ProfileSize);
+        assert_eq!(
+            Profile::parse(&good, &small).unwrap_err(),
+            Error::ProfileSize
+        );
         let small = Limits {
             max_alloc: 100,
             ..l
         };
-        assert_eq!(Profile::parse(&good, &small).unwrap_err(), Error::AllocLimit);
+        assert_eq!(
+            Profile::parse(&good, &small).unwrap_err(),
+            Error::AllocLimit
+        );
     }
 
     #[test]

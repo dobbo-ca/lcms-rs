@@ -137,7 +137,17 @@ mod tests {
         assert_eq!(f.bits(), 0x440);
         assert!(f.contains(Flags::NOCACHE) && !f.contains(Flags::NOOPTIMIZE));
         assert_eq!(Flags::from_bits(0x440), Ok(f));
-        for bit in [0x2, 0x4, 0x8, 0x20, 0x80, 0x200, 0x1000, 0x4000, 0x0800_0000] {
+        for bit in [
+            0x2,
+            0x4,
+            0x8,
+            0x20,
+            0x80,
+            0x200,
+            0x1000,
+            0x4000,
+            0x0800_0000,
+        ] {
             assert_eq!(Flags::from_bits(bit), Err(Error::Unsupported("flag")));
         }
     }
