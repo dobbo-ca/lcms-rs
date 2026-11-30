@@ -48,10 +48,10 @@ jobs:
       - run: |
           mkdir -p "corpus/$TARGET"
           docker create --name fuzz -e MAX_TOTAL_TIME -e TARGET lcms-fuzz:local sh -c '
-            mkdir -p tests/fuzz/seeds &&
-            cargo +nightly-2026-11-15 fuzz run --fuzz-dir tests/fuzz $TARGET \
+            if [ $TARGET = differential ]; then mem="-rss_limit_mb=4096 -malloc_limit_mb=1200"; else mem="-rss_limit_mb=2048 -malloc_limit_mb=512"; fi
+            cargo +nightly-2026-11-15 fuzz run --fuzz-dir tests/fuzz --features oracle $TARGET \
               tests/fuzz/corpus/$TARGET tests/fuzz/seeds -- \
-              -max_total_time=$MAX_TOTAL_TIME -max_len=65536 -timeout=120 -rss_limit_mb=2048 -malloc_limit_mb=512'
+              -max_total_time=$MAX_TOTAL_TIME -max_len=65536 -timeout=120 $mem'
           docker cp corpus fuzz:/src/tests/fuzz/
           docker start -a fuzz
       - if: failure()

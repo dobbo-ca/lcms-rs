@@ -59,7 +59,8 @@ RUN cd /usr/local/bin && gcc -O2 -Wall -Wextra -o lcms-gen /c/gen.c -lm \
     && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-zero /c/oracle.c /b/zero.a -lm -lpthread \
     && gcc -O2 -fsanitize=address -I/lcms2/include -o lcms-oracle-c-asan /c/oracle.c /b/asan.a -lm -lpthread \
     && clang -O1 -g -fsanitize=memory -fsanitize-memory-track-origins=2 -I/lcms2/include -o lcms-oracle-c-msan /c/oracle.c /b/msan.a -lm -lpthread \
-    && gcc -O2 -Wall -I/lcms2/include -o lcms-bench-c /c/bench.c /b/default.a -lm -lpthread
+    && gcc -O2 -Wall -I/lcms2/include -o lcms-bench-c /c/bench.c /b/default.a -lm -lpthread \
+    && mkdir /b/shim && gcc -O2 -Wall -I/lcms2/include -c -o /b/shim/shim.o /c/shim.c && ar rcs /b/shim/liblcms2shim.a /b/shim/shim.o /b/zero/*.o
 
 # The gate (tests/parity/run.sh), native on each architecture. The stage does not fail on a
 # difference: the report is the build output, and the workflow fails on its status file.
@@ -96,6 +97,14 @@ FROM toolchain AS fuzz-tools
 RUN rustup toolchain install nightly-2026-11-15 --profile minimal \
     && cargo install cargo-fuzz --locked --version 0.13.1
 
+# Seeds: the small synthetic and public profiles, with the targets' two option bytes in front.
+# `differential` links the C library (the `zero` build) that only this image has.
 FROM fuzz-tools AS fuzz
+COPY --from=c-oracle /usr/local/bin/lcms-gen /usr/local/bin/
+COPY --from=c-oracle /corpus /corpus
+COPY --from=c-oracle /b/shim /shim
+ENV LCMS2SHIM_DIR=/shim
 COPY . .
-RUN cargo +nightly-2026-11-15 fuzz build --fuzz-dir tests/fuzz
+RUN mkdir -p /synth tests/fuzz/seeds && lcms-gen synth /synth && find /synth /corpus -name '*.icc' -size -24k | while read -r f; do \
+      { printf '\0\0'; cat "$f"; } > "tests/fuzz/seeds/$(basename "$f")"; done; ls tests/fuzz/seeds | wc -l
+RUN cargo +nightly-2026-11-15 fuzz build --fuzz-dir tests/fuzz --features oracle
