@@ -169,11 +169,16 @@ impl ClutEval {
         Ok(Self { clut, nodes, post })
     }
 
-    /// The 16-bit output of a pixel. The same as `tetrahedral16` (cmsintrp.c, cmsopt.c): the path
-    /// through the cell goes along the axes in the order of their fractions, which a sort of the
-    /// keys gives without a branch.
+    /// Are there curves after the CLUT?
+    pub(crate) fn has_post(&self) -> bool {
+        self.post.is_some()
+    }
+
+    /// The four nodes of a pixel and their weights, which the sum of products of `tetrahedral16`
+    /// (cmsintrp.c, cmsopt.c) is, modulo 2^32. The path through the cell goes along the axes in
+    /// the order of their fractions, which a sort of the keys gives without a branch.
     #[inline]
-    pub(crate) fn words(&self, p: [u8; 3]) -> [u16; 3] {
+    pub(crate) fn path(&self, p: [u8; 3]) -> ([[u16; 4]; 4], [i32; 4]) {
         let x = self.nodes[0][usize::from(p[0])];
         let y = self.nodes[1][usize::from(p[1])];
         let z = self.nodes[2][usize::from(p[2])];
@@ -185,19 +190,29 @@ impl ClutEval {
         let i2 = i1 + (mid & 0xffff) as usize;
         let i3 = i2 + (lo & 0xffff) as usize;
         let node = |i: usize| match self.clut.table.get(i..i + 4) {
-            Some(&[a, b, c, _]) => [a, b, c].map(i32::from),
+            Some(&[a, b, c, d]) => [a, b, c, d],
             // Not reached: every node has 4 entries.
-            _ => [0; 3],
+            _ => [0; 4],
         };
-        let [p0, p1, p2, p3] = [node(i0), node(i1), node(i2), node(i3)];
         let [r1, r2, r3] = [hi, mid, lo].map(|k| (k >> 16) as i32);
+        (
+            [node(i0), node(i1), node(i2), node(i3)],
+            [-r1, r1 - r2, r2 - r3, r3],
+        )
+    }
+
+    /// The 16-bit output of a pixel.
+    #[inline]
+    pub(crate) fn words(&self, p: [u8; 3]) -> [u16; 3] {
+        let (n, w) = self.path(p);
         let mut o = [0, 1, 2].map(|c| {
-            let rest = (p1[c] - p0[c])
-                .wrapping_mul(r1)
-                .wrapping_add((p2[c] - p1[c]).wrapping_mul(r2))
-                .wrapping_add((p3[c] - p2[c]).wrapping_mul(r3))
+            let [p0, p1, p2, p3] = [0, 1, 2, 3].map(|i| i32::from(n[i][c]));
+            let rest = (p0.wrapping_mul(w[0]))
+                .wrapping_add(p1.wrapping_mul(w[1]))
+                .wrapping_add(p2.wrapping_mul(w[2]))
+                .wrapping_add(p3.wrapping_mul(w[3]))
                 .wrapping_add(0x8001);
-            p0[c].wrapping_add(rest.wrapping_add(rest >> 16) >> 16) as u16
+            p0.wrapping_add(rest.wrapping_add(rest >> 16) >> 16) as u16
         });
         if let Some(c) = &self.post {
             for (o, c) in o.iter_mut().zip(c) {
@@ -599,6 +614,7 @@ fn resample(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget) -> Result
 mod tests {
     use super::*;
     use crate::interp::tetrahedral16;
+    use crate::simd;
 
     fn random(s: &mut u64) -> u64 {
         *s ^= *s << 13;
@@ -645,6 +661,14 @@ mod tests {
                     let step = at.map(|a| a.1 as usize);
                     tetrahedral16(&clut.table[base..], step, at.map(|a| a.2), &mut want);
                     assert_eq!(e.words(p), want, "{grid} {p:?}");
+                    // The SIMD kernel of this host, which has one (AVX2 or NEON) in CI.
+                    let [r, g, b] = want.map(from_16_to_8);
+                    let mut rgb = p;
+                    assert!(simd::clut::<3>(simd::detected(), &e, [0, 1, 2], &mut rgb));
+                    assert_eq!(rgb, [r, g, b], "{grid} {p:?}");
+                    let mut argb = [k as u8, p[2], p[1], p[0]];
+                    assert!(simd::clut::<4>(simd::detected(), &e, [3, 2, 1], &mut argb));
+                    assert_eq!(argb, [k as u8, b, g, r], "{grid} {p:?}");
                 }
             }
         }

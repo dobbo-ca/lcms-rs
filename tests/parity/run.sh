@@ -73,6 +73,16 @@ explain() {
 case $part in
 sample)
     gate "Sample of the cube, all intents and flags" sample lcms-oracle-c /tmp/p/all.list
+    echo "## The same lines without SIMD" >> "$summary"
+    LCMS_SIMD=scalar
+    export LCMS_SIMD
+    each lcms-oracle sample /tmp/p/s.txt < /tmp/p/all.list
+    unset LCMS_SIMD
+    if [ -s /tmp/p/s.txt ] && cmp /tmp/p/r.txt /tmp/p/s.txt >> "$summary"; then
+        echo "equal: $(wc -l < /tmp/p/s.txt) lines" >> "$summary"
+    else
+        status=1
+    fi
     # Not a gate: how often a C build with the compiler's default contraction (fused multiply-add on
     # arm64) differs from the reference build.
     echo "## Information: gcc default -ffp-contract against off" >> "$summary"

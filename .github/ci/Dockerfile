@@ -19,11 +19,11 @@ FROM src AS ci
 RUN cargo fmt --check
 RUN cargo clippy --locked --all-targets -- -D warnings
 RUN cargo clippy --locked --all-targets --target aarch64-unknown-linux-gnu -- -D warnings
-RUN cargo test --locked --no-fail-fast
+RUN cargo test --locked --no-fail-fast && LCMS_SIMD=scalar cargo test --locked --no-fail-fast
 
 # Native arm64 tests, built on an arm64 runner.
 FROM src AS arm64
-RUN cargo test --locked --no-fail-fast
+RUN cargo test --locked --no-fail-fast && LCMS_SIMD=scalar cargo test --locked --no-fail-fast
 
 # The lcms2 2.12 core, CI only: a sparse checkout of the pinned commit, so the GPL plugins are not
 # even fetched. `-ffp-contract=off` makes x86_64 and arm64 do the same arithmetic (docs/parity.md).

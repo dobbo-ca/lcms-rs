@@ -1,0 +1,166 @@
+//! SIMD kernels and their dispatch. The scalar code in `opt.rs` is the reference: the tests and a
+//! fuzz target compare every tier with it. `LCMS_SIMD=scalar` turns the kernels off.
+
+use crate::opt::ClutEval;
+use std::sync::OnceLock;
+
+/// The kernels in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tier {
+    Scalar,
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+    #[cfg(target_arch = "aarch64")]
+    Neon,
+}
+
+/// The best tier of this host.
+pub(crate) fn detected() -> Tier {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        return Tier::Avx2;
+    }
+    #[cfg(target_arch = "aarch64")]
+    if std::arch::is_aarch64_feature_detected!("neon") {
+        return Tier::Neon;
+    }
+    Tier::Scalar
+}
+
+/// The tier of this process.
+pub(crate) fn tier() -> Tier {
+    static TIER: OnceLock<Tier> = OnceLock::new();
+    *TIER.get_or_init(|| match std::env::var("LCMS_SIMD") {
+        Ok(v) if v == "scalar" => Tier::Scalar,
+        _ => detected(),
+    })
+}
+
+/// Converts a row of `N`-byte pixels with a CLUT that has no curves after it. `false` if the tier
+/// has no kernel; the row is unchanged then.
+#[allow(unsafe_code)]
+pub(crate) fn clut<const N: usize>(
+    tier: Tier,
+    e: &ClutEval,
+    places: [usize; 3],
+    row: &mut [u8],
+) -> bool {
+    match tier {
+        Tier::Scalar => false,
+        #[cfg(target_arch = "x86_64")]
+        Tier::Avx2 => {
+            // SAFETY: `Tier::Avx2` is made only by `detected`, which found AVX2 on this host.
+            unsafe { x86::clut::<N>(e, places, row) }
+            true
+        }
+        #[cfg(target_arch = "aarch64")]
+        Tier::Neon => {
+            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            unsafe { neon::clut::<N>(e, places, row) }
+            true
+        }
+    }
+}
+
+/// The four entries of a node as one word.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn pack([a, b, c, d]: [u16; 4]) -> u64 {
+    u64::from(a) | u64::from(b) << 16 | u64::from(c) << 32 | u64::from(d) << 48
+}
+
+#[cfg(target_arch = "x86_64")]
+mod x86 {
+    use super::pack;
+    use crate::opt::ClutEval;
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_and_si128, _mm_cvtsi64_si128, _mm_cvtsi128_si32, _mm_set1_epi32,
+        _mm_setr_epi8, _mm_shuffle_epi8, _mm_slli_epi32, _mm_srai_epi32, _mm_srli_epi32,
+        _mm_sub_epi32, _mm_unpacklo_epi64, _mm256_add_epi32, _mm256_blend_epi32,
+        _mm256_castsi256_si128, _mm256_cvtepu16_epi32, _mm256_extracti128_si256,
+        _mm256_mullo_epi32, _mm256_set1_epi32,
+    };
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn clut<const N: usize>(e: &ClutEval, [r, g, b]: [usize; 3], row: &mut [u8]) {
+        for p in row.as_chunks_mut::<N>().0 {
+            let (n, w) = e.path([p[r], p[g], p[b]]);
+            let n0 = _mm_cvtsi64_si128(pack(n[0]) as i64);
+            let n1 = _mm_cvtsi64_si128(pack(n[1]) as i64);
+            let n2 = _mm_cvtsi64_si128(pack(n[2]) as i64);
+            let n3 = _mm_cvtsi64_si128(pack(n[3]) as i64);
+            let lo = _mm256_cvtepu16_epi32(_mm_unpacklo_epi64(n0, n1));
+            let hi = _mm256_cvtepu16_epi32(_mm_unpacklo_epi64(n2, n3));
+            let (w0, w1) = (_mm256_set1_epi32(w[0]), _mm256_set1_epi32(w[1]));
+            let (w2, w3) = (_mm256_set1_epi32(w[2]), _mm256_set1_epi32(w[3]));
+            let sum = _mm256_add_epi32(
+                _mm256_mullo_epi32(lo, _mm256_blend_epi32::<0xf0>(w0, w1)),
+                _mm256_mullo_epi32(hi, _mm256_blend_epi32::<0xf0>(w2, w3)),
+            );
+            let rest = _mm_add_epi32(
+                _mm_add_epi32(
+                    _mm256_castsi256_si128(sum),
+                    _mm256_extracti128_si256::<1>(sum),
+                ),
+                _mm_set1_epi32(0x8001),
+            );
+            let rest = _mm_srai_epi32::<16>(_mm_add_epi32(rest, _mm_srai_epi32::<16>(rest)));
+            let v = _mm_and_si128(
+                _mm_add_epi32(_mm256_castsi256_si128(lo), rest),
+                _mm_set1_epi32(0xffff),
+            );
+            // FROM_16_TO_8: v * 65281 + 8388608, the high byte.
+            let v = _mm_add_epi32(
+                _mm_sub_epi32(_mm_slli_epi32::<16>(v), _mm_slli_epi32::<8>(v)),
+                _mm_add_epi32(v, _mm_set1_epi32(0x80_0000)),
+            );
+            let v = _mm_shuffle_epi8(
+                _mm_srli_epi32::<24>(v),
+                _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1),
+            );
+            let [a, c, d, _] = _mm_cvtsi128_si32(v).to_le_bytes();
+            [p[r], p[g], p[b]] = [a, c, d];
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::pack;
+    use crate::opt::ClutEval;
+    use std::arch::aarch64::{
+        vaddq_s32, vaddq_u32, vandq_u32, vcreate_u16, vdupq_n_s32, vdupq_n_u32, vgetq_lane_u8,
+        vmlaq_n_s32, vmovl_u16, vmulq_n_s32, vreinterpretq_s32_u32, vreinterpretq_u8_u32,
+        vreinterpretq_u32_s32, vshlq_n_u32, vshrq_n_s32, vsraq_n_s32, vsubq_u32,
+    };
+
+    #[target_feature(enable = "neon")]
+    pub(super) fn clut<const N: usize>(e: &ClutEval, [r, g, b]: [usize; 3], row: &mut [u8]) {
+        for p in row.as_chunks_mut::<N>().0 {
+            let (n, [w0, w1, w2, w3]) = e.path([p[r], p[g], p[b]]);
+            let n0 = vreinterpretq_s32_u32(vmovl_u16(vcreate_u16(pack(n[0]))));
+            let n1 = vreinterpretq_s32_u32(vmovl_u16(vcreate_u16(pack(n[1]))));
+            let n2 = vreinterpretq_s32_u32(vmovl_u16(vcreate_u16(pack(n[2]))));
+            let n3 = vreinterpretq_s32_u32(vmovl_u16(vcreate_u16(pack(n[3]))));
+            let rest = vmulq_n_s32(n0, w0);
+            let rest = vmlaq_n_s32(rest, n1, w1);
+            let rest = vmlaq_n_s32(rest, n2, w2);
+            let rest = vmlaq_n_s32(rest, n3, w3);
+            let rest = vaddq_s32(rest, vdupq_n_s32(0x8001));
+            let rest = vshrq_n_s32::<16>(vsraq_n_s32::<16>(rest, rest));
+            let v = vreinterpretq_u32_s32(vaddq_s32(n0, rest));
+            let v = vandq_u32(v, vdupq_n_u32(0xffff));
+            // FROM_16_TO_8: v * 65281 + 8388608, the high byte.
+            let v = vaddq_u32(
+                vsubq_u32(vshlq_n_u32::<16>(v), vshlq_n_u32::<8>(v)),
+                vaddq_u32(v, vdupq_n_u32(0x80_0000)),
+            );
+            let v = vreinterpretq_u8_u32(v);
+            [p[r], p[g], p[b]] = [
+                vgetq_lane_u8::<3>(v),
+                vgetq_lane_u8::<7>(v),
+                vgetq_lane_u8::<11>(v),
+            ];
+        }
+    }
+}
