@@ -25,6 +25,41 @@ RUN cargo test --locked --no-fail-fast
 FROM src AS arm64
 RUN cargo test --locked --no-fail-fast
 
+# The lcms2 2.12 core, CI only: a sparse checkout of the pinned commit, so the GPL plugins are not
+# even fetched. `-ffp-contract=off` makes x86_64 and arm64 do the same arithmetic (docs/parity.md).
+# The second library is the default arithmetic of the compiler, for information.
+FROM debian:bookworm AS c-oracle
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --quiet --filter=blob:none --no-checkout https://github.com/mm2/Little-CMS /lcms2 && cd /lcms2 \
+    && git sparse-checkout init --no-cone && git sparse-checkout set /src/ /include/ /testbed/ /COPYING \
+    && git checkout --quiet --detach 924a020d09bfe468c665467caf24aadeb41ff77c \
+    && git clone --quiet --filter=blob:none --no-checkout https://github.com/saucecontrol/Compact-ICC-Profiles /compact && cd /compact \
+    && git checkout --quiet --detach bdd84663061bc4ae95ca70decff54f581e27f702 \
+    && mkdir /corpus && cp /lcms2/testbed/*.icc /compact/profiles/*.icc /corpus/ && ls /corpus | wc -l
+RUN mkdir /b && cd /b && for v in off default asan; do \
+      case $v in off) f="-ffp-contract=off" ;; default) f= ;; asan) f="-ffp-contract=off -fsanitize=address -fno-omit-frame-pointer" ;; esac; \
+      mkdir $v && (cd $v && for c in /lcms2/src/*.c; do echo "$c"; done | xargs -P 8 -n 1 gcc -O2 -fno-strict-aliasing $f -I/lcms2/include -c) \
+        && ar rcs $v.a $v/*.o || exit 1; \
+    done
+COPY tests/parity/c /c
+RUN cd /usr/local/bin && gcc -O2 -Wall -Wextra -o lcms-gen /c/gen.c -lm \
+    && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c /c/oracle.c /b/off.a -lm -lpthread \
+    && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-default /c/oracle.c /b/default.a -lm -lpthread \
+    && gcc -O2 -fsanitize=address -I/lcms2/include -o lcms-oracle-c-asan /c/oracle.c /b/asan.a -lm -lpthread
+
+# The gate (tests/parity/run.sh), native on each architecture. The stage does not fail on a
+# difference: the report is the build output, and the workflow fails on its status file.
+FROM src AS parity
+RUN apt-get update && apt-get install -y --no-install-recommends libasan8 && rm -rf /var/lib/apt/lists/*
+COPY --from=c-oracle /usr/local/bin/lcms-gen /usr/local/bin/lcms-oracle-c /usr/local/bin/lcms-oracle-c-default /usr/local/bin/lcms-oracle-c-asan /usr/local/bin/
+COPY --from=c-oracle /corpus /corpus
+RUN cargo build --locked --release --example oracle && cp target/release/examples/oracle /usr/local/bin/lcms-oracle
+RUN mkdir -p /report && { sh tests/parity/run.sh full /report; echo $? > /report/status; }
+
+FROM scratch AS parity-report
+COPY --from=parity /report /
+
 # Fuzzing (fuzz.yml): nightly and cargo-fuzz, with the targets built into the image (with
 # AddressSanitizer, the cargo-fuzz default). The workflow runs it with `docker create` + `docker start`,
 # so a build cache hit cannot skip the fuzzing.

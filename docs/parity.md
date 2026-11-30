@@ -1,0 +1,38 @@
+# Parity with lcms2 2.12
+
+The gate is `tests/parity/run.sh`, run by the `parity` jobs of `ci.yml` on native x86_64 and arm64
+runners. `tests/parity/c/oracle.c` (lcms2, C) and `examples/oracle.rs` (this crate) convert the same
+pixels in place and print a hash per (profile, way, intent, flags, format). The lines must be equal.
+
+| Set | Profiles | Pixels | Intents and flags |
+|---|---|---|---|
+| sample | all | 39 624: a grid of 18^3, ramps, greys, random | all 4 intents; 12 flag sets to sRGB, 5 from sRGB, 5 from the profile to itself; the 4 formats |
+| full | all | all 2^24 colours | to sRGB, all 4 intents, `HIGHRESPRECALC` and no flags |
+| full, unoptimised | a subset | all 2^24 colours | to sRGB, perceptual, `NOOPTIMIZE` |
+| mutated | deterministic mutations of the small profiles | 5 120 | 9 combinations |
+
+Profiles: the files that `tests/parity/c/gen.c` makes (v2 and v4; matrix-shaper and LUT; gamma, table
+and all `para` curves with odd sizes and extremes; `mft1`, `mft2`, `mAB`, `mBA` with every subset of
+the parts; XYZ and Lab), the test profiles of the lcms2 repository (MIT), and the Compact ICC
+Profiles (CC0). The last two are fetched in CI at pinned commits and are not in this repository.
+
+The mutated set runs against a C build with AddressSanitizer. Where that build stops, the C library
+reads or writes out of bounds, so there is nothing to compare; those profiles are counted.
+
+## What the reference build is
+
+gcc of Debian bookworm, `-O2 -fno-strict-aliasing -ffp-contract=off`, no plugins, the default fast
+floor (`CMS_DONT_USE_FAST_FLOOR` not set), glibc `pow`.
+
+- `-ffp-contract=off`: without it gcc joins a product and a sum into one fused multiply-add on
+  arm64, where the result depends on the compiler and its version. Rust never does that. The
+  reference does the same arithmetic on both architectures, and so does this crate. The report
+  counts how many lines differ from a build with the compiler's default.
+- `pow`: the only libm function in the paths in scope. glibc has variants with and without fused
+  multiply-add and picks one at run time, so lcms2 itself can differ between hosts in the last bit
+  of a `pow`. This crate has its own `pow` (musl's, without fused multiply-add), which is the same
+  on every host. No output difference came from it in the gate.
+- `(int)` of a `double` that is out of range is undefined in C. The crate does what the hardware
+  conversion of the target does, so on such (hostile) profiles x86_64 and arm64 differ, as the C
+  library does.
+- `int` overflow in the interpolation and the 1.14 matrix wraps.
