@@ -29,13 +29,6 @@ impl Budget {
         v.try_reserve_exact(n).map_err(|_| Error::OutOfMemory)?;
         Ok(v)
     }
-
-    /// `n` zeroed items, booked.
-    pub(crate) fn zeroed<T: Copy + Default>(&self, n: usize) -> Result<Vec<T>> {
-        let mut v = self.vec(n)?;
-        v.resize(n, T::default());
-        Ok(v)
-    }
 }
 
 #[cfg(test)]
@@ -45,10 +38,10 @@ mod tests {
     #[test]
     fn books() {
         let b = Budget::new(100);
-        assert_eq!(b.zeroed::<u16>(50).unwrap().len(), 50);
+        assert!(b.vec::<u16>(50).unwrap().capacity() >= 50);
         assert_eq!(b.book(1), Err(Error::AllocLimit));
         assert_eq!(
-            Budget::new(usize::MAX).zeroed::<u64>(usize::MAX / 4),
+            Budget::new(usize::MAX).vec::<u64>(usize::MAX / 4),
             Err(Error::AllocLimit)
         );
     }

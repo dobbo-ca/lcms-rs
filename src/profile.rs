@@ -309,7 +309,7 @@ fn read_words(io: &mut Io, n: usize, b: &Budget) -> Result<Option<Vec<u16>>> {
         return Ok(None);
     };
     let mut v = b.vec(n)?;
-    v.extend(s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])));
+    v.extend(s.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)));
     Ok(Some(v))
 }
 
@@ -322,6 +322,9 @@ fn read_bytes(io: &mut Io, n: usize, b: &Budget) -> Result<Option<Vec<u16>>> {
     v.extend(s.iter().map(|&c| from_8_to_16(c)));
     Ok(Some(v))
 }
+
+/// [`read_words`] or [`read_bytes`].
+type ReadTable = fn(&mut Io, usize, &Budget) -> Result<Option<Vec<u16>>>;
 
 const SHORT: Error = Error::Profile("LUT data");
 
@@ -351,7 +354,7 @@ fn push_tables(
     io: &mut Io,
     n: usize,
     entries: usize,
-    read: fn(&mut Io, usize, &Budget) -> Result<Option<Vec<u16>>>,
+    read: ReadTable,
     b: &Budget,
 ) -> Result<()> {
     let mut c = Vec::with_capacity(n);
@@ -368,7 +371,7 @@ fn push_clut(
     io: &mut Io,
     grid: u8,
     (inputs, outputs): (usize, usize),
-    read: fn(&mut Io, usize, &Budget) -> Result<Option<Vec<u16>>>,
+    read: ReadTable,
     b: &Budget,
 ) -> Result<()> {
     if grid == 0 {
@@ -554,7 +557,7 @@ pub(crate) mod tests {
             let at = match seen.iter().find(|(x, _)| x == d) {
                 Some((_, at)) => *at,
                 None => {
-                    while (start + body.len()) % 4 != 0 {
+                    while !(start + body.len()).is_multiple_of(4) {
                         body.push(0);
                     }
                     let at = start + body.len();
