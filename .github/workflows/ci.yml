@@ -3,8 +3,8 @@ on: { pull_request: {}, push: { branches: [main] }, workflow_dispatch: {} }
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # A main run is never cancelled.
+  # One group per commit on main, so a main run is never cancelled, not even while it waits.
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   # The checks run inside .github/ci/Dockerfile. A PR needs only `test`; the other jobs run on main

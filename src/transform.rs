@@ -37,7 +37,8 @@ impl Transform {
         options: &TransformOptions,
         limits: &Limits,
     ) -> Result<Self> {
-        Self::new(src, &Profile::srgb(limits)?, options, limits)
+        let b = Budget::new(limits.max_alloc);
+        Self::make(src, &Profile::srgb_in(&b)?, options, &b)
     }
 
     /// `cmsCreateTransform(src, RGB_8, dst, RGB_8, options.intent, options.flags)`.
@@ -52,6 +53,10 @@ impl Transform {
         options: &TransformOptions,
         limits: &Limits,
     ) -> Result<Self> {
+        Self::make(src, dst, options, &Budget::new(limits.max_alloc))
+    }
+
+    fn make(src: &Profile, dst: &Profile, options: &TransformOptions, b: &Budget) -> Result<Self> {
         for p in [src, dst] {
             if matches!(p.class, CLASS_LINK | CLASS_ABSTRACT | CLASS_NAMED) {
                 return Err(Error::Unsupported("profile class"));
@@ -67,15 +72,14 @@ impl Transform {
             return Err(Error::Profile("not an RGB profile"));
         }
         let TransformOptions { intent, flags } = *options;
-        let b = Budget::new(limits.max_alloc);
         let bpc = flags.contains(Flags::BLACKPOINTCOMPENSATION);
         let chain = [(Link::Icc(src), intent), (Link::Icc(dst), intent)];
-        let lut = link(&chain, bpc, &b)?;
+        let lut = link(&chain, bpc, b)?;
         if lut.inputs != 3 || lut.outputs != 3 {
             return Err(Error::Profile("channel count"));
         }
         Ok(Self {
-            eval: optimize(lut, intent, flags, &b)?,
+            eval: optimize(lut, intent, flags, b)?,
         })
     }
 

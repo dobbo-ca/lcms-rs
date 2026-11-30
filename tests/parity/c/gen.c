@@ -2,6 +2,7 @@
 // break the rules where that is wanted. Plain C, no lcms2.
 //
 //   gen synth DIR       the profiles
+//   gen unset DIR       the two profiles of the MemorySanitizer proof
 //   gen mutate DIR N F... N deterministic mutations of each file F into DIR
 #include <math.h>
 #include <stdint.h>
@@ -126,6 +127,10 @@ static const double PARAMS[][7] = {
     {2.2, 0, 0.5, 0, 0.1, 0, 0},    // a = 0
     {2.2, 0.00005, 0.5, 1, 0.1, 0, 0},
     {1.0005, 1, 0, 1, 0, 0, 0},     // nearly linear
+    {-1, -1, 0, 1, 1, 0, 0},        // -infinity in the inverse
+    {-1, -1, 1, 1, 2, 0, 0},
+    {-1, -1, 0, 1, 0.5, 0.25, 0},
+    {0, -1, -1, -1, 0.5, 0, 0},
 };
 enum { NPARAMS = sizeof PARAMS / sizeof PARAMS[0] };
 
@@ -180,6 +185,18 @@ static void shapers(void) {
                 snprintf(name, sizeof name, "ms-v%d-para%d-%d", v ? 4 : 2, t, k);
                 save(&p, name, ver, "mntr", "RGB ", "XYZ ");
             }
+        // Random parametric curves, with extreme and degenerate parameters.
+        for (int k = 0; k < 60; k++) {
+            static const double E[] = {0, 1, -1, 2, -2, 0.5, -0.5, 2.2, 0.0001, -0.0001, 20, -20, 30000, -32768};
+            white(&p); colorants(&p, k % 3);
+            for (int c = 0; c < 3; c++) {
+                double q[7];
+                for (int i = 0; i < 7; i++) q[i] = rnd() % 3 ? E[rnd() % 14] : rnd1() * 6 - 3;
+                para(tag(&p, TRC[c]), (int)(rnd() % 5), q);
+            }
+            snprintf(name, sizeof name, "ms-v%d-rand%d", v ? 4 : 2, k);
+            save(&p, name, ver, "mntr", "RGB ", "XYZ ");
+        }
         static const unsigned N[] = {2, 3, 5, 16, 255, 256, 257, 1024, 4096, 8191, 32767};
         for (unsigned n = 0; n < sizeof N / sizeof *N; n++) {
             white(&p); colorants(&p, 1);
@@ -433,6 +450,23 @@ static void luts(void) {
                 save(&p, name, ver, "mntr", "RGB ", pcs);
             }
         }
+    // An A2B1 table with 4 inputs, complete and cut, that only the black point detection of a v4
+    // matrix-shaper looks at.
+    for (int cut = 0; cut < 2; cut++)
+        for (int v = 0; v < 2; v++) {
+            white(&p);
+            lut16(tag(&p, "A2B0"), 9, 0, 256, 13, 2, 1, (M){M_DISPLAY, 0, 0});
+            B *b = tag(&p, "A2B1");
+            lut_head(b, "mft1", 2, 0);
+            b->p[8] = 4;
+            for (int i = 0; i < (cut ? 100 : 4 * 256 + 16 * 3 + 3 * 256); i++) put8(b, (unsigned)i & 255);
+            if (v) {
+                colorants(&p, 0);
+                curv_gamma(tag(&p, "rTRC"), 2.2); curv_gamma(tag(&p, "gTRC"), 2.2); curv_gamma(tag(&p, "bTRC"), 2.2);
+            }
+            snprintf(name, sizeof name, "lut-v%d-xyz-four%d", v ? 4 : 2, cut);
+            save(&p, name, v ? V4 : V2, "mntr", "RGB ", "XYZ ");
+        }
     // multiProcessElements tag: lcms2 reads it, this port does not.
     white(&p);
     B *b = tag(&p, "D2B0");
@@ -440,6 +474,24 @@ static void luts(void) {
     colorants(&p, 0);
     curv_gamma(tag(&p, "rTRC"), 2.2); curv_gamma(tag(&p, "gTRC"), 2.2); curv_gamma(tag(&p, "bTRC"), 2.2);
     save(&p, "mpe", V4, "mntr", "RGB ", "XYZ ");
+}
+
+// Output profiles whose A2B1 tag exists and cannot be read: lcms2 uses an unset black point
+// (docs/parity.md, Differences). Not part of `synth`: there is nothing to compare with.
+static void unset(void) {
+    P p = {0};
+    for (int k = 0; k < 2; k++) {
+        white(&p);
+        lut16(tag(&p, "A2B0"), 9, 0, 256, 13, 2, 1, (M){M_PRINT, 0, 0});
+        type(tag(&p, "A2B1"), "mft2");
+        lut16(tag(&p, "B2A0"), 9, 0, 2, 1, 2, 1, (M){M_PRINT, 0, 1});
+        lut16(tag(&p, "B2A1"), 11, 0, 2, 1, 16, 1, (M){M_PRINT, 0, 1});
+        if (k) {
+            colorants(&p, 0);
+            curv_gamma(tag(&p, "rTRC"), 2.2); curv_gamma(tag(&p, "gTRC"), 2.2); curv_gamma(tag(&p, "bTRC"), 2.2);
+        }
+        save(&p, k ? "unset1" : "unset0", V2, "prtr", "RGB ", "XYZ ");
+    }
 }
 
 // ---- mutations
@@ -485,6 +537,8 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "synth")) {
         shapers();
         luts();
+    } else if (argc == 3 && !strcmp(argv[1], "unset")) {
+        unset();
     } else if (argc >= 5 && !strcmp(argv[1], "mutate")) {
         mutate(atoi(argv[3]), argc - 4, argv + 4);
     } else {

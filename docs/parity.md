@@ -16,10 +16,10 @@ and all `para` curves with odd sizes and extremes; `mft1`, `mft2`, `mAB`, `mBA` 
 the parts; XYZ and Lab), the test profiles of the lcms2 repository (MIT), and the Compact ICC
 Profiles (CC0). The last two are fetched in CI at pinned commits and are not in this repository.
 
-The mutated set runs against a C build with AddressSanitizer. Where that build stops, the C library
-reads or writes out of bounds, so there is nothing to compare; those profiles are counted.
+The mutated set runs against a C build with AddressSanitizer.
 
-A difference fails the gate. There is one excuse, the rule `unset-destination-black-point` of
+A difference, a missing line, a C crash or sanitizer stop, and a time-out fail the gate. There is one
+excuse for a difference, the rule `unset-destination-black-point` of
 `run.sh`, for the mutated set only. It needs all of these, for that profile and combination:
 
 1. MemorySanitizer stops a build of the C library with a use of an uninitialised value.
@@ -36,9 +36,12 @@ A difference fails the gate. There is one excuse, the rule `unset-destination-bl
   the other failures of the detection do, so its result is the same on every host and run. The
   `mutated` part proves the unset read with MemorySanitizer on two profiles (x86_64; on arm64 it
   does not start, so no difference can be excused there). The gate has not needed the excuse so
-  far: the C result was equal there too.
-- A CLUT with other than 1 or 3 inputs, and the `D2Bx` and `B2Dx` tags, are `Error::Unsupported`
-  where lcms2 reads them. Two RGB profiles need the first only if both are malformed.
+  far.
+- A CLUT with other than 1 or 3 inputs is `Error::Unsupported` as a table of the transform itself.
+  Two RGB profiles fit such a table only if both are malformed.
+- A `D2Bx` or `B2Dx` tag of the intent, or of the relative colorimetric intent where black point
+  detection looks at it, is `Error::Unsupported`, also where it is damaged and lcms2 goes on.
+- A profile of class `abst` is `Error::Unsupported`; lcms2 takes one with RGB device space as input.
 - A `LinLerp1D` table of one entry: C reads one entry past the end with weight 0.
 - `Limits`: a profile or a transform over the limits is an error.
 
