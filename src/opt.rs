@@ -70,8 +70,14 @@ impl Shaper {
             }
             first.push(t);
         }
-        let mut second = b.vec(3)?;
-        for c in c2.iter().take(3) {
+        let mut second: Vec<[u8; SECOND]> = b.vec(3)?;
+        for (i, c) in c2.iter().take(3).enumerate() {
+            if let Some(&t) = second.last()
+                && Arc::ptr_eq(c, &c2[i - 1])
+            {
+                second.push(t);
+                continue;
+            }
             let mut t = [0; SECOND];
             for (i, o) in t.iter_mut().enumerate() {
                 // FillSecondShaper

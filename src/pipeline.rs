@@ -270,11 +270,12 @@ impl Pipeline {
     pub(crate) fn eval_float(&self, input: &Floats) -> Floats {
         let mut a = *input;
         let mut b = [0.0; MAX_CHANNELS];
+        let (mut from, mut to) = (&mut a, &mut b);
         for s in &self.stages {
-            s.eval(&a, &mut b);
-            std::mem::swap(&mut a, &mut b);
+            s.eval(from, to);
+            std::mem::swap(&mut from, &mut to);
         }
-        a
+        *from
     }
 
     /// `_LUTeval16`.

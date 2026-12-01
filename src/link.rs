@@ -2,6 +2,7 @@
 
 use crate::blackpoint;
 use crate::budget::{Budget, SMALL};
+use crate::curve::Curve;
 use crate::matrix::{D50, IDENTITY, Mat3, Vec3, inverse};
 use crate::pipeline::{MAX_XYZ, Matrix, Pipeline, Stage};
 use crate::profile::{
@@ -10,6 +11,7 @@ use crate::profile::{
 };
 use crate::{Error, Intent, Result};
 use std::array::from_fn;
+use std::sync::Arc;
 
 /// `Device2PCS16`, `PCS2Device16`.
 pub(crate) const DEVICE_TO_PCS: [u32; 4] = [A2B0, A2B1, A2B2, A2B1];
@@ -98,11 +100,28 @@ fn colorants(p: &Profile) -> Result<Mat3> {
     Ok([[r[0], g[0], b[0]], [r[1], g[1], b[1]], [r[2], g[2], b[2]]])
 }
 
-/// The three curve tags.
-fn shapes(p: &Profile, b: &Budget) -> Result<Vec<std::sync::Arc<crate::curve::Curve>>> {
-    let mut v = Vec::with_capacity(3);
+/// The three curve tags. Tags that share their data share the curve.
+fn shapes(p: &Profile, b: &Budget) -> Result<Vec<Arc<Curve>>> {
+    let mut v: Vec<Arc<Curve>> = Vec::with_capacity(3);
     for t in CURVES {
-        v.push(p.curve(t, b)?.ok_or(Error::Profile("curve tag"))?);
+        let c = match v.last() {
+            Some(c) if p.share_data(CURVES[v.len() - 1], t) => c.clone(),
+            _ => p.curve(t, b)?.ok_or(Error::Profile("curve tag"))?,
+        };
+        v.push(c);
+    }
+    Ok(v)
+}
+
+/// The inverses of `curves`. Equal curves stay shared.
+fn reversed(curves: &[Arc<Curve>], b: &Budget) -> Result<Vec<Arc<Curve>>> {
+    let mut v: Vec<Arc<Curve>> = Vec::with_capacity(3);
+    for (i, c) in curves.iter().enumerate() {
+        let r = match (v.last(), i.checked_sub(1).and_then(|k| curves.get(k))) {
+            (Some(r), Some(before)) if Arc::ptr_eq(before, c) => r.clone(),
+            _ => c.reverse(b)?,
+        };
+        v.push(r);
     }
     Ok(v)
 }
@@ -174,10 +193,7 @@ fn output_lut(p: &Profile, intent: Intent, b: &Budget) -> Result<Pipeline> {
     // BuildRGBOutputMatrixShaper
     let inv = inverse(&colorants(p)?).ok_or(Error::Profile("singular colorants"))?;
     let m = scaled(&inv, MAX_XYZ);
-    let mut curves = shapes(p, b)?;
-    for c in &mut curves {
-        *c = c.reverse(b)?;
-    }
+    let curves = reversed(&shapes(p, b)?, b)?;
     let mut lut = Pipeline::new(3, 3)?;
     if p.pcs == LAB {
         lut.push(Stage::lab_to_xyz())?;
