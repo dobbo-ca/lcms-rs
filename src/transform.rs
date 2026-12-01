@@ -149,7 +149,7 @@ impl Transform {
     fn run<const N: usize>(&self, places: [usize; 3], row: &mut [u8]) {
         match &self.eval {
             Eval::Identity => {}
-            Eval::Shaper(s) => each::<N>(places, row, |p| s.pixel(p)),
+            Eval::Shaper(s) => each::<N>(places, row, s.pixel()),
             Eval::Clut(c) => each::<N>(places, row, |p| c.words(p).map(crate::num::from_16_to_8)),
             e => each::<N>(places, row, |p| e.pixel(p)),
         }
