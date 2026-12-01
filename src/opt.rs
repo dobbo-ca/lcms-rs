@@ -6,7 +6,7 @@ use crate::curve::Curve;
 use crate::interp::{Clut, MAX_CHANNELS};
 use crate::matrix::{Mat3, Vec3, is_float_identity, is_identity, per};
 use crate::num::{c_int, from_8_to_16, from_16_to_8, quantize_val, saturate_word};
-use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage, eval_stages};
+use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage, eval_three};
 use crate::{Error, Flags, Intent, Result};
 use std::sync::Arc;
 
@@ -279,12 +279,12 @@ impl PipelineEval {
     }
 
     fn pixel(&self, p: [u8; 3]) -> [u8; 3] {
-        let mut f: Floats = [0.0; MAX_CHANNELS];
+        let mut f = [0.0; 3];
         for ((o, t), v) in f.iter_mut().zip(&self.first).zip(p) {
             *o = t[usize::from(v)];
         }
-        let o = self.rest.eval_float(&f);
-        [0, 1, 2].map(|i| from_16_to_8(saturate_word(f64::from(o[i]) * 65535.0)))
+        eval_three(&self.rest.stages, f)
+            .map(|v| from_16_to_8(saturate_word(f64::from(v) * 65535.0)))
     }
 }
 
@@ -495,14 +495,8 @@ fn sample(p: &Pipeline, grid: u32, b: &Budget) -> Result<Clut> {
     for x in &axis {
         for y in &axis {
             for z in &axis {
-                let mut f: Floats = [0.0; MAX_CHANNELS];
-                (f[0], f[1], f[2]) = (x[0], y[1], z[2]);
-                let o = eval_stages(rest, &f);
-                t.extend(
-                    o[..3]
-                        .iter()
-                        .map(|&v| saturate_word(f64::from(v) * 65535.0)),
-                );
+                let o = eval_three(rest, [x[0], y[1], z[2]]);
+                t.extend(o.map(|v| saturate_word(f64::from(v) * 65535.0)));
             }
         }
     }

@@ -199,16 +199,26 @@ impl Stage {
     }
 }
 
-/// `_LUTevalFloat` of some stages.
-pub(crate) fn eval_stages(stages: &[Stage], input: &Floats) -> Floats {
-    let mut a = *input;
-    let mut b = [0.0; MAX_CHANNELS];
-    let (mut from, mut to) = (&mut a, &mut b);
+/// `_LUTevalFloat` of some stages. The result is in one of the two buffers.
+fn eval_stages<'a>(
+    stages: &[Stage],
+    mut from: &'a mut Floats,
+    mut to: &'a mut Floats,
+) -> &'a Floats {
     for s in stages {
         s.eval(from, to);
         std::mem::swap(&mut from, &mut to);
     }
-    *from
+    from
+}
+
+/// The same for stages from 3 to at least 3 channels.
+pub(crate) fn eval_three(stages: &[Stage], input: [f32; 3]) -> [f32; 3] {
+    let mut a = [0.0; MAX_CHANNELS];
+    let mut b = [0.0; MAX_CHANNELS];
+    [a[0], a[1], a[2]] = input;
+    let o = eval_stages(stages, &mut a, &mut b);
+    [o[0], o[1], o[2]]
 }
 
 /// `cmsPipeline`.
@@ -280,7 +290,8 @@ impl Pipeline {
 
     /// `_LUTevalFloat`.
     pub(crate) fn eval_float(&self, input: &Floats) -> Floats {
-        eval_stages(&self.stages, input)
+        let mut a = *input;
+        *eval_stages(&self.stages, &mut a, &mut [0.0; MAX_CHANNELS])
     }
 
     /// `_LUTeval16`.
