@@ -27,6 +27,21 @@ excuse for a difference, the rule `unset-destination-black-point` of
    variable `BlackPointOut`.
 3. The Rust result equals the result of a C build in which such variables are 0.
 
+## Result
+
+Run 46582434825, the same counts on x86_64 (three hosts with AVX-512) and arm64. No difference, no C
+crash, no use of the excuse, nothing unsupported.
+
+| Set | Profiles | Equal | Rejected by both |
+|---|---|---|---|
+| sample | 735 | 66 433 | 4 862 |
+| full | 735 | 5 678 | 202 |
+| full, unoptimised | 73 | 73 | 0 |
+| mutated | 8 268 | 46 132 | 28 280 |
+
+The sample lines are also equal with `LCMS_SIMD=scalar`. The artifacts of a run hold the counts per
+profile group, intent and flags.
+
 ## Differences
 
 - `unset-destination-black-point`: `cmsDetectDestinationBlackPoint` (cmssamp.c) returns at lines 417
