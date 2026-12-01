@@ -44,8 +44,8 @@ gate() {
 # of a C build in which such a variable is 0. Anything else fails the gate.
 unset_black_point() {
     mode="one:$2:$3:$4:$5"
-    lcms-oracle-c-msan "$mode" "/tmp/p/mut/$1" > /dev/null 2> /tmp/p/msan.txt || true
-    zero=$(lcms-oracle-c-zero "$mode" "/tmp/p/mut/$1" | cut -f6)
+    lcms-oracle-c-msan "$mode" "$1" > /dev/null 2> /tmp/p/msan.txt || true
+    zero=$(lcms-oracle-c-zero "$mode" "$1" | cut -f6)
     echo "$1 $2 $3 $4 $5: C with 0 $zero, Rust $6" >> "$summary"
     grep -q 'use-of-uninitialized-value' /tmp/p/msan.txt \
         && grep -m1 '#0 ' /tmp/p/msan.txt | grep -q 'in ComputeConversion .*cmscnvrt\.c' \
@@ -58,7 +58,7 @@ explain() {
     ok=0
     tab=$(printf '\t')
     while IFS="$tab" read -r file way intent flags fmt rust; do
-        if unset_black_point "$file" "$way" "$intent" "$flags" "$fmt" "$rust"; then
+        if unset_black_point "/tmp/p/mut/$file" "$way" "$intent" "$flags" "$fmt" "$rust"; then
             ok=$((ok + 1))
         else
             status=1
@@ -90,8 +90,7 @@ full)
     gate "All 2^24 colours to sRGB: NOOPTIMIZE, perceptual" full-noopt lcms-oracle-c /tmp/p/noopt.list
     ;;
 mutated)
-    # Mutations of the small profiles. The C side runs with AddressSanitizer: where it reads or
-    # writes out of bounds there is nothing to compare with.
+    # Mutations of the small profiles. The C side runs with AddressSanitizer.
     find /tmp/p/synth -name '*.icc' -size -40k | sort > /tmp/p/small.list
     xargs lcms-gen mutate /tmp/p/mut 12 < /tmp/p/small.list
     find /tmp/p/mut -name '*.icc' | sort > /tmp/p/mut.list
@@ -99,16 +98,15 @@ mutated)
     export ASAN_OPTIONS
     gate "Mutated profiles" small lcms-oracle-c-asan /tmp/p/mut.list soft
     explain
-    # The proof that the unset variable is real: MemorySanitizer stops the C library on these two.
-    # They are equal all the same, because the variable happens to be harmless there. The
+    # The proof that the unset variable is real: MemorySanitizer stops the C library on these two. The
     # MemorySanitizer of this clang does not start on the arm64 runners, so the proof is x86_64 only,
     # and on arm64 no difference can be excused.
     [ "$(uname -m)" = x86_64 ] || { cat "$summary"; exit $status; }
     echo "## MemorySanitizer on the unset destination black point" >> "$summary"
-    for f in lut-v2-xyz-intents0-m3.icc lut-v2-xyz-intents1-m1.icc; do
-        unset_black_point "$f" F 1 2000 rgb "$(lcms-oracle one:F:1:2000:rgb "/tmp/p/mut/$f" | cut -f6)" \
+    mkdir -p /tmp/p/unset && lcms-gen unset /tmp/p/unset
+    for f in /tmp/p/unset/*.icc; do
+        unset_black_point "$f" F 1 2000 rgb "$(lcms-oracle one:F:1:2000:rgb "$f" | cut -f6)" \
             || { status=1; echo "NOT CONFIRMED" >> "$summary"; }
-        cp "/tmp/p/mut/$f" "$report/"
         cat /tmp/p/msan.txt >> "$summary"
     done
     ;;

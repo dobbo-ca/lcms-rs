@@ -1,7 +1,7 @@
 //! Black point detection (cmssamp.c), for RGB profiles.
 
 use crate::budget::Budget;
-use crate::interp::MAX_CHANNELS;
+use crate::interp::{CLUT_INPUTS, MAX_CHANNELS};
 use crate::link::{Link, PCS_TO_DEVICE, is_clut, is_intent_supported, is_v4, link, soft};
 use crate::matrix::{Vec3, solve};
 use crate::opt::pre_optimize;
@@ -23,8 +23,15 @@ fn c_max(a: f64, b: f64) -> f64 {
 
 /// A chain without optimisation (but with the stage cleanup, which `cmsFLAGS_NOOPTIMIZE` keeps).
 /// Both ends have 3 channels.
+///
+/// A CLUT with other than 1 or 3 inputs fails here as in C: it does not fit between the 3 channels
+/// of RGB or Lab around it. (A round trip through 4 channels could; the transform that asks for it
+/// uses the same output tag and is rejected for its channels.)
 fn chain(links: &[(Link<'_>, Intent)], b: &Budget) -> Result<Pipeline> {
-    let mut p = link(links, false, b)?;
+    let mut p = match link(links, false, b) {
+        Err(CLUT_INPUTS) => Err(Error::Profile("channel count")),
+        r => r,
+    }?;
     if p.inputs != 3 || p.outputs != 3 {
         return Err(Error::Profile("channel count"));
     }

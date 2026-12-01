@@ -160,7 +160,10 @@ impl Profile {
     ///
     /// [`Error::AllocLimit`] if its 8 KiB table does not fit in `limits.max_alloc`.
     pub fn srgb(limits: &Limits) -> Result<Self> {
-        let b = Budget::new(limits.max_alloc);
+        Self::srgb_in(&Budget::new(limits.max_alloc))
+    }
+
+    pub(crate) fn srgb_in(b: &Budget) -> Result<Self> {
         let p = [
             2.4,
             1.0 / 1.055,
@@ -179,7 +182,7 @@ impl Profile {
             version: 0x0430_0000,
             body: Body::Srgb {
                 colorants,
-                curve: Curve::parametric(4, p, &b)?,
+                curve: Curve::parametric(4, p, b)?,
             },
         })
     }

@@ -8,6 +8,8 @@ use crate::{Error, Result};
 /// Channels of a pipeline stage: lcms2 pipelines have at most 15 (`cmsMAXCHANNELS` - 1).
 pub(crate) const MAX_CHANNELS: usize = 16;
 
+pub(crate) const CLUT_INPUTS: Error = Error::Unsupported("CLUT with other than 1 or 3 inputs");
+
 /// A CLUT and its `cmsInterpParams`.
 #[derive(Debug, Clone)]
 pub(crate) struct Clut {
@@ -25,7 +27,7 @@ impl Clut {
     /// The table size of a CLUT, checked: every grid has 2 to 255 points.
     pub(crate) fn size(dims: &[u32; 3], inputs: usize, outputs: usize) -> Result<usize> {
         if inputs != 1 && inputs != 3 {
-            return Err(Error::Unsupported("CLUT with other than 1 or 3 inputs"));
+            return Err(CLUT_INPUTS);
         }
         let mut n = outputs;
         for &d in &dims[..inputs] {

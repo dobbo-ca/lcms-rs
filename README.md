@@ -40,8 +40,8 @@ The `apply` calls allocate nothing. No thread is spawned.
 - All four intents; flags 0, `NOOPTIMIZE`, `NOCACHE`, `BLACKPOINTCOMPENSATION`, `HIGHRESPRECALC`,
   `LOWRESPRECALC`, `CLUT_PRE_LINEARIZATION`, `CLUT_POST_LINEARIZATION`.
 - 8-bit RGB, RGBA, ARGB and BGR, in place. The alpha byte does not change.
-- Not in scope: gray and CMYK profiles, named colours, device links, proofing, gamut check,
-  `multiProcessElements`, profile writing. They give an error, never a wrong colour.
+- Not in scope: gray and CMYK profiles, named colours, device links, abstract profiles, proofing,
+  gamut check, `multiProcessElements`, profile writing. They give an error, never a wrong colour.
 
 ## Docs
 

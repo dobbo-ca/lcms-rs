@@ -13,5 +13,6 @@
 - A table or CLUT is allocated only after the bytes for it were found in the profile.
 - Tags: at most 100, as in lcms2. CLUT grids: 2 to 255 points. Curves: at most 32767 entries.
 - The time to make a transform is bounded: at most 49^3 + 3 * 4096 evaluations of a pipeline of a few
-  stages, and 3 table inversions of 4096 * 32767 steps.
+  stages, and 9 table inversions of at most 4096 * 32767 steps. Black point detection adds 3 pipelines
+  (6 inversions) and 257 evaluations.
 - No thread is spawned.

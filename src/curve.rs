@@ -64,13 +64,8 @@ impl Curve {
         };
         if r > MINUS_INF && r <= PLUS_INF {
             let v = eval_parametric(s.kind, &s.p, r);
-            if v == f64::INFINITY {
-                return PLUS_INF;
-            }
-            if v == f64::NEG_INFINITY {
-                return MINUS_INF;
-            }
-            return v;
+            // C asks `isinf` first, which is true for both signs: its branch for -infinity is dead.
+            return if v.is_infinite() { PLUS_INF } else { v };
         }
         MINUS_INF
     }
@@ -350,6 +345,18 @@ mod tests {
         assert_eq!((r.table[0], r.table[4095]), (0, 0xffff));
         let d = Curve::table(vec![0xffff, 0], &b()).unwrap().unwrap();
         assert!(d.is_descending() && d.is_monotonic() && !d.is_linear());
+    }
+
+    /// lcms2 maps both infinities to +1E22.
+    #[test]
+    fn minus_infinity_is_plus_infinity() {
+        let p = [-1.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0];
+        let c = Curve::parametric(4, p, &b())
+            .unwrap()
+            .reverse(&b())
+            .unwrap();
+        assert_eq!(c.eval_float(0.0), 1e22);
+        assert_eq!(c.table[0], 0xffff);
     }
 
     #[test]

@@ -105,6 +105,10 @@ fn allocations_stay_under_the_limit() {
                 let p = Profile::parse(&data, &full).unwrap();
                 let (t, n) = counted(|| Transform::new(&p, &srgb, &options, &limits));
                 assert!(n <= max, "transform: {n} > {max}");
+                for src in [&p, &srgb] {
+                    let (_, n) = counted(|| Transform::to_srgb_with(src, &options, &limits));
+                    assert!(n <= max, "to_srgb_with: {n} > {max}");
+                }
                 match t {
                     Ok(t) => {
                         let mut row = vec![100u8; 4096 * 4];
