@@ -17,21 +17,30 @@ pub(crate) enum Tier {
     Neon,
 }
 
-/// The best tier of this host.
-pub(crate) fn detected() -> Tier {
+/// The tiers of this host that have kernels, the best one last.
+pub(crate) fn kernels() -> [Option<Tier>; 2] {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        return if std::arch::is_x86_feature_detected!("avx512f") {
-            Tier::Avx512
-        } else {
-            Tier::Avx2
-        };
+    {
+        let avx2 = std::arch::is_x86_feature_detected!("avx2");
+        let avx512 = avx2 && std::arch::is_x86_feature_detected!("avx512f");
+        [avx2.then_some(Tier::Avx2), avx512.then_some(Tier::Avx512)]
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        return Tier::Neon;
+    {
+        let neon = std::arch::is_aarch64_feature_detected!("neon");
+        [None, neon.then_some(Tier::Neon)]
     }
-    Tier::Scalar
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    [None, None]
+}
+
+/// The best tier of this host.
+pub(crate) fn detected() -> Tier {
+    kernels()
+        .into_iter()
+        .flatten()
+        .last()
+        .unwrap_or(Tier::Scalar)
 }
 
 /// The tier of this process.
@@ -56,19 +65,19 @@ pub(crate) fn clut<const N: usize>(
         Tier::Scalar => false,
         #[cfg(target_arch = "x86_64")]
         Tier::Avx2 => {
-            // SAFETY: `Tier::Avx2` is made only by `detected`, which found AVX2 on this host.
+            // SAFETY: `Tier::Avx2` is made only by `kernels`, which found AVX2 on this host.
             unsafe { x86::clut::<N>(e, places, row) }
             true
         }
         #[cfg(target_arch = "x86_64")]
         Tier::Avx512 => {
-            // SAFETY: `Tier::Avx512` is made only by `detected`, which found AVX-512F on this host.
+            // SAFETY: `Tier::Avx512` is made only by `kernels`, which found AVX-512F on this host.
             unsafe { x86::clut_512::<N>(e, places, row) }
             true
         }
         #[cfg(target_arch = "aarch64")]
         Tier::Neon => {
-            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            // SAFETY: `Tier::Neon` is made only by `kernels`, which found NEON on this host.
             unsafe { neon::clut::<N>(e, places, row) }
             true
         }
@@ -90,13 +99,13 @@ pub(crate) fn shaper<const N: usize>(
         Tier::Scalar => false,
         #[cfg(target_arch = "x86_64")]
         Tier::Avx2 | Tier::Avx512 => {
-            // SAFETY: both are made only by `detected`, which found AVX2 on this host.
+            // SAFETY: both are made only by `kernels`, which found AVX2 on this host.
             unsafe { x86::shaper::<N>(t, places, row) }
             true
         }
         #[cfg(target_arch = "aarch64")]
         Tier::Neon => {
-            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            // SAFETY: `Tier::Neon` is made only by `kernels`, which found NEON on this host.
             unsafe { neon::shaper::<N>(t, places, row) }
             true
         }
