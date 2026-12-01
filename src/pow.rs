@@ -264,6 +264,7 @@ fn zero_inf_nan(i: u64) -> bool {
 }
 
 /// `pow(x, y)`.
+#[inline]
 pub(crate) fn pow(x: f64, y: f64) -> f64 {
     const ONE: u64 = 1f64.to_bits();
     const INF: u64 = f64::INFINITY.to_bits();

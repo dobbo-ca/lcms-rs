@@ -18,6 +18,7 @@ fn quick_floor_word(d: f64) -> u16 {
 }
 
 /// `_cmsQuickSaturateWord`. NaN gives 32767, as in C.
+#[inline]
 pub(crate) fn saturate_word(d: f64) -> u16 {
     let d = d + 0.5;
     if d <= 0.0 {
