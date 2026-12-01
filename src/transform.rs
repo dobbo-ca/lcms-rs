@@ -162,7 +162,11 @@ impl Transform {
     fn run<const N: usize>(&self, places: [usize; 3], row: &mut [u8]) {
         match &self.eval {
             Eval::Identity => {}
-            Eval::Shaper(s) => each::<N>(places, row, s.pixel()),
+            Eval::Shaper(s) => {
+                if !simd::shaper::<N>(self.tier, s, places, row) {
+                    each::<N>(places, row, s.pixel());
+                }
+            }
             Eval::Clut(c) => {
                 if c.has_post() || !simd::clut::<N>(self.tier, c, places, row) {
                     each::<N>(places, row, |p| c.words(p).map(from_16_to_8));
