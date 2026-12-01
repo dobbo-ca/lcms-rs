@@ -28,7 +28,7 @@ pub(crate) enum Eval {
 }
 
 /// Entries of one table of [`Shaper::second`].
-const SECOND: usize = 16385;
+pub(crate) const SECOND: usize = 16385;
 
 /// `MatShaper8Data`.
 #[derive(Debug)]
@@ -37,9 +37,18 @@ pub(crate) struct Shaper {
     first: Vec<[[i32; 4]; 256]>,
     /// The offsets, with the rounding.
     off: [i32; 4],
-    /// Per output channel: 1.14 to a byte. 3 tables.
+    /// 1.14 to a byte, one table per different output curve.
     second: Vec<[u8; SECOND]>,
+    /// The table of each output channel.
+    which: [usize; 3],
 }
+
+/// See [`Shaper::tables`].
+pub(crate) type ShaperTables<'a> = (
+    &'a [[[i32; 4]; 256]; 3],
+    &'a [i32; 4],
+    [&'a [u8; SECOND]; 3],
+);
 
 impl Shaper {
     /// `SetMatShaper`.
@@ -70,8 +79,15 @@ impl Shaper {
             }
             first.push(t);
         }
-        let mut second = b.vec(3)?;
-        for c in c2.iter().take(3) {
+        // Equal curves share one table, which also keeps more of the cache free.
+        let mut second: Vec<[u8; SECOND]> = b.vec(3)?;
+        let mut which = [0; 3];
+        for (i, (c, w)) in c2.iter().zip(&mut which).enumerate() {
+            if i > 0 && Arc::ptr_eq(c, &c2[i - 1]) {
+                *w = second.len() - 1;
+                continue;
+            }
+            *w = second.len();
             let mut t = [0; SECOND];
             for (i, o) in t.iter_mut().enumerate() {
                 // FillSecondShaper
@@ -80,7 +96,7 @@ impl Shaper {
             }
             second.push(t);
         }
-        if first.len() != 3 || second.len() != 3 {
+        if first.len() != 3 || c2.len() != 3 {
             return Err(Error::Profile("matrix-shaper channels"));
         }
         let off = off
@@ -90,18 +106,25 @@ impl Shaper {
             first,
             off: [off[0], off[1], off[2], 0],
             second,
+            which,
         })
+    }
+
+    /// The input tables, the offsets and the output tables. Always there: `new` makes 3 of each.
+    pub(crate) fn tables(&self) -> Option<ShaperTables<'_>> {
+        let mut second = [self.second.first()?; 3];
+        for (o, &i) in second.iter_mut().zip(&self.which) {
+            *o = self.second.get(i)?;
+        }
+        Some((self.first.first_chunk()?, &self.off, second))
     }
 
     /// The function of one pixel.
     #[inline]
     pub(crate) fn pixel(&self) -> impl Fn([u8; 3]) -> [u8; 3] + '_ {
-        let first = self.first.first_chunk::<3>();
-        let second = self.second.first_chunk::<3>();
-        let off = self.off;
+        let tables = self.tables();
         move |p| {
-            // `new` makes 3 tables of each.
-            let (Some(first), Some(second)) = (first, second) else {
+            let Some((first, off, second)) = tables else {
                 return p;
             };
             let r = &first[0][usize::from(p[0])];
@@ -669,6 +692,50 @@ mod tests {
                     let mut argb = [k as u8, p[2], p[1], p[0]];
                     assert!(simd::clut::<4>(simd::detected(), &e, [3, 2, 1], &mut argb));
                     assert_eq!(argb, [k as u8, b, g, r], "{grid} {p:?}");
+                }
+            }
+        }
+    }
+
+    /// The SIMD matrix-shaper against the scalar one, with matrices that clip and wrap.
+    #[test]
+    fn shaper_kernels_agree() {
+        let b = Budget::new(1 << 24);
+        let mut s = 88_172_645_463_325_252;
+        let table = |g: f64| {
+            let t = (0..256).map(|i| saturate_word((f64::from(i) / 255.0).powf(g) * 65535.0));
+            curve(t.collect(), &b).unwrap()
+        };
+        let c1 = [table(2.2), table(1.0), table(0.4)];
+        let same = table(0.45);
+        for (k, c2) in [
+            (1.0, [&same, &same, &same]),
+            (9.0, [&c1[0], &same, &same]),
+            (1e6, [&same, &c1[2], &c1[0]]),
+        ] {
+            let m = [
+                [0.9 * k, -0.3, 0.4],
+                [0.1, 0.8 * k, -0.2 * k],
+                [-0.5 * k, 0.3, 0.9],
+            ];
+            for off in [None, Some([0.02, -0.03, 0.5])] {
+                let e = Shaper::new(&c1, &m, off, &c2.map(Arc::clone), &b).unwrap();
+                let f = e.pixel();
+                for _ in 0..20_000 {
+                    let v = random(&mut s);
+                    let p = [v as u8, (v >> 8) as u8, (v >> 16) as u8];
+                    let mut rgb = p;
+                    assert!(simd::shaper::<3>(simd::detected(), &e, [0, 1, 2], &mut rgb));
+                    assert_eq!(rgb, f(p), "{p:?}");
+                    let mut rgba = [p[0], p[1], p[2], 7];
+                    assert!(simd::shaper::<4>(
+                        simd::detected(),
+                        &e,
+                        [0, 1, 2],
+                        &mut rgba
+                    ));
+                    let [r, g, b] = rgb;
+                    assert_eq!(rgba, [r, g, b, 7]);
                 }
             }
         }

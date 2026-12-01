@@ -1,7 +1,7 @@
 //! SIMD kernels and their dispatch. The scalar code in `opt.rs` is the reference: the tests and a
 //! fuzz target compare every tier with it. `LCMS_SIMD=scalar` turns the kernels off.
 
-use crate::opt::ClutEval;
+use crate::opt::{ClutEval, SECOND, Shaper};
 use std::sync::OnceLock;
 
 /// The kernels in use.
@@ -62,6 +62,41 @@ pub(crate) fn clut<const N: usize>(
     }
 }
 
+/// Converts a row of `N`-byte pixels with the matrix-shaper. As [`clut`].
+#[allow(unsafe_code)]
+pub(crate) fn shaper<const N: usize>(
+    tier: Tier,
+    s: &Shaper,
+    places: [usize; 3],
+    row: &mut [u8],
+) -> bool {
+    let Some(t) = s.tables() else {
+        return false;
+    };
+    match tier {
+        Tier::Scalar => false,
+        #[cfg(target_arch = "x86_64")]
+        Tier::Avx2 => {
+            // SAFETY: `Tier::Avx2` is made only by `detected`, which found AVX2 on this host.
+            unsafe { x86::shaper::<N>(t, places, row) }
+            true
+        }
+        #[cfg(target_arch = "aarch64")]
+        Tier::Neon => {
+            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            unsafe { neon::shaper::<N>(t, places, row) }
+            true
+        }
+    }
+}
+
+/// An output byte. The index is at most 16384, so it is in the table.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline]
+fn byte(t: &[u8; SECOND], i: u32) -> u8 {
+    t.get(i as usize).copied().unwrap_or(0)
+}
+
 /// The four entries of a node as one word.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline]
@@ -71,15 +106,48 @@ fn pack([a, b, c, d]: [u16; 4]) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::pack;
-    use crate::opt::ClutEval;
+    use super::{byte, pack};
+    use crate::opt::{ClutEval, ShaperTables};
     use std::arch::x86_64::{
-        _mm_add_epi32, _mm_and_si128, _mm_cvtsi64_si128, _mm_cvtsi128_si32, _mm_set1_epi32,
-        _mm_setr_epi8, _mm_shuffle_epi8, _mm_slli_epi32, _mm_srai_epi32, _mm_srli_epi32,
-        _mm_sub_epi32, _mm_unpacklo_epi64, _mm256_add_epi32, _mm256_blend_epi32,
-        _mm256_castsi256_si128, _mm256_cvtepu16_epi32, _mm256_extracti128_si256,
-        _mm256_mullo_epi32, _mm256_set1_epi32,
+        __m128i, _mm_add_epi32, _mm_and_si128, _mm_cvtsi64_si128, _mm_cvtsi128_si32,
+        _mm_cvtsi128_si64, _mm_extract_epi32, _mm_max_epi32, _mm_min_epi32, _mm_set_epi32,
+        _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi32,
+        _mm_srai_epi32, _mm_srli_epi32, _mm_sub_epi32, _mm_unpacklo_epi64, _mm256_add_epi32,
+        _mm256_blend_epi32, _mm256_castsi256_si128, _mm256_cvtepu16_epi32,
+        _mm256_extracti128_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
     };
+
+    #[target_feature(enable = "avx2")]
+    #[inline]
+    fn load(&[a, b, c, d]: &[i32; 4]) -> __m128i {
+        _mm_set_epi32(d, c, b, a)
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub(super) fn shaper<const N: usize>(
+        (first, off, second): ShaperTables<'_>,
+        [r, g, b]: [usize; 3],
+        row: &mut [u8],
+    ) {
+        let off = load(off);
+        let (low, high) = (_mm_setzero_si128(), _mm_set1_epi32(16384));
+        for p in row.as_chunks_mut::<N>().0 {
+            let l = _mm_add_epi32(
+                _mm_add_epi32(
+                    load(&first[0][usize::from(p[r])]),
+                    load(&first[1][usize::from(p[g])]),
+                ),
+                _mm_add_epi32(load(&first[2][usize::from(p[b])]), off),
+            );
+            let l = _mm_min_epi32(_mm_max_epi32(_mm_srai_epi32::<14>(l), low), high);
+            let two = _mm_cvtsi128_si64(l) as u64;
+            [p[r], p[g], p[b]] = [
+                byte(second[0], two as u32),
+                byte(second[1], (two >> 32) as u32),
+                byte(second[2], _mm_extract_epi32::<2>(l) as u32),
+            ];
+        }
+    }
 
     #[target_feature(enable = "avx2")]
     pub(super) fn clut<const N: usize>(e: &ClutEval, [r, g, b]: [usize; 3], row: &mut [u8]) {
@@ -126,13 +194,48 @@ mod x86 {
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use super::pack;
-    use crate::opt::ClutEval;
+    use super::{byte, pack};
+    use crate::opt::{ClutEval, ShaperTables};
     use std::arch::aarch64::{
-        vaddq_s32, vaddq_u32, vandq_u32, vcreate_u16, vdupq_n_s32, vdupq_n_u32, vgetq_lane_u8,
-        vmlaq_n_s32, vmovl_u16, vmulq_n_s32, vreinterpretq_s32_u32, vreinterpretq_u8_u32,
-        vreinterpretq_u32_s32, vshlq_n_u32, vshrq_n_s32, vsraq_n_s32, vsubq_u32,
+        int32x4_t, vaddq_s32, vaddq_u32, vandq_u32, vcombine_u64, vcreate_u16, vcreate_u64,
+        vdupq_n_s32, vdupq_n_u32, vgetq_lane_u8, vgetq_lane_u32, vgetq_lane_u64, vmaxq_s32,
+        vminq_s32, vmlaq_n_s32, vmovl_u16, vmulq_n_s32, vreinterpretq_s32_u32,
+        vreinterpretq_s32_u64, vreinterpretq_u8_u32, vreinterpretq_u32_s32, vreinterpretq_u64_s32,
+        vshlq_n_u32, vshrq_n_s32, vsraq_n_s32, vsubq_u32,
     };
+
+    #[target_feature(enable = "neon")]
+    #[inline]
+    fn load(&[a, b, c, d]: &[i32; 4]) -> int32x4_t {
+        let two = |x: i32, y: i32| u64::from(x as u32) | u64::from(y as u32) << 32;
+        vreinterpretq_s32_u64(vcombine_u64(vcreate_u64(two(a, b)), vcreate_u64(two(c, d))))
+    }
+
+    #[target_feature(enable = "neon")]
+    pub(super) fn shaper<const N: usize>(
+        (first, off, second): ShaperTables<'_>,
+        [r, g, b]: [usize; 3],
+        row: &mut [u8],
+    ) {
+        let off = load(off);
+        let (low, high) = (vdupq_n_s32(0), vdupq_n_s32(16384));
+        for p in row.as_chunks_mut::<N>().0 {
+            let l = vaddq_s32(
+                vaddq_s32(
+                    load(&first[0][usize::from(p[r])]),
+                    load(&first[1][usize::from(p[g])]),
+                ),
+                vaddq_s32(load(&first[2][usize::from(p[b])]), off),
+            );
+            let l = vminq_s32(vmaxq_s32(vshrq_n_s32::<14>(l), low), high);
+            let two = vgetq_lane_u64::<0>(vreinterpretq_u64_s32(l));
+            [p[r], p[g], p[b]] = [
+                byte(second[0], two as u32),
+                byte(second[1], (two >> 32) as u32),
+                byte(second[2], vgetq_lane_u32::<2>(vreinterpretq_u32_s32(l))),
+            ];
+        }
+    }
 
     #[target_feature(enable = "neon")]
     pub(super) fn clut<const N: usize>(e: &ClutEval, [r, g, b]: [usize; 3], row: &mut [u8]) {
