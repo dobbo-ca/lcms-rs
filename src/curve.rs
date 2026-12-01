@@ -72,6 +72,7 @@ impl Curve {
     }
 
     /// `EvalSegmentedFn`.
+    #[inline]
     fn eval_segment(&self, r: f64) -> f64 {
         let Some(s) = &self.seg else {
             return MINUS_INF;
@@ -85,6 +86,7 @@ impl Curve {
     }
 
     /// `cmsEvalToneCurveFloat`.
+    #[inline]
     pub(crate) fn eval_float(&self, v: f32) -> f32 {
         if self.seg.is_none() {
             let o = self.eval16(saturate_word(f64::from(v) * 65535.0));
@@ -196,6 +198,7 @@ pub(crate) fn linear_interp(a: i32, l: i32, h: i32) -> u16 {
 
 /// `LinLerp1D`. A table of one entry gives that entry (C reads one entry past the end there, and
 /// its weight is 0).
+#[inline]
 pub(crate) fn lerp_1d(t: &[u16], v: u16) -> u16 {
     let domain = t.len().saturating_sub(1);
     if v == 0xffff {
