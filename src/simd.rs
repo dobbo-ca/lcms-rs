@@ -336,3 +336,20 @@ mod neon {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Says which kernels this host has. CI sets LCMS_SIMD=avx512 where AVX-512 must be there.
+    #[test]
+    fn kernels_of_this_host() {
+        let k = super::kernels();
+        println!("kernels of this host: {k:?}");
+        if std::env::var("LCMS_SIMD").is_ok_and(|v| v == "avx512") {
+            assert_eq!(
+                format!("{:?}", super::detected()),
+                "Avx512",
+                "LCMS_SIMD=avx512, but the host has {k:?}"
+            );
+        }
+    }
+}

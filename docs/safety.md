@@ -13,5 +13,6 @@
 
 The kernels have no pointer and no unchecked index: they load from arrays through integers.
 `LCMS_SIMD=scalar` (read once) turns them off; CI runs the tests both ways.
-The unit test of the CLUT kernels runs every tier of the host. Some CI hosts have no AVX-512; the
-summary of the parity gate and of the benchmarks names the CPU.
+The unit test of the CLUT kernels runs every tier of the host and prints them. Some CI hosts have no
+AVX-512, so the required check `avx512-sde` runs the unit tests under Intel SDE and fails if the
+AVX-512 kernel did not run. The summary of each parity part says whether its host has AVX-512.

@@ -656,6 +656,9 @@ mod tests {
     /// The byte CLUT against `tetrahedral16`, with random tables and curves.
     #[test]
     fn words_equal_the_reference() {
+        // The SIMD kernels of this host, which has at least one (AVX2 or NEON) in CI.
+        let tiers: Vec<_> = simd::kernels().into_iter().flatten().collect();
+        assert!(!tiers.is_empty());
         let b = Budget::new(1 << 26);
         let mut s = 88_172_645_463_325_252;
         for grid in [2, 3, 17, 33, 49] {
@@ -691,10 +694,8 @@ mod tests {
                     let step = at.map(|a| a.1 as usize);
                     tetrahedral16(&clut.table[base..], step, at.map(|a| a.2), &mut want);
                     assert_eq!(e.words(p), want, "{grid} {p:?}");
-                    // The SIMD kernels of this host, which has at least one (AVX2 or NEON) in CI.
                     let [r, g, b] = want.map(from_16_to_8);
-                    assert!(simd::kernels().iter().any(Option::is_some));
-                    for tier in simd::kernels().into_iter().flatten() {
+                    for &tier in &tiers {
                         let mut rgb = p;
                         assert!(simd::clut::<3>(tier, &e, [0, 1, 2], &mut rgb));
                         assert_eq!(rgb, [r, g, b], "{tier:?} {grid} {p:?}");
@@ -705,6 +706,7 @@ mod tests {
                 }
             }
         }
+        println!("CLUT kernels tested: {tiers:?}");
     }
 
     /// The SIMD matrix-shaper against the scalar one, with matrices that clip and wrap.
