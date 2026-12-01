@@ -6,7 +6,7 @@ use crate::curve::Curve;
 use crate::interp::{Clut, MAX_CHANNELS};
 use crate::matrix::{Mat3, Vec3, is_float_identity, is_identity, per};
 use crate::num::{c_int, from_8_to_16, from_16_to_8, quantize_val, saturate_word};
-use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage};
+use crate::pipeline::{Floats, Kind, Matrix, Pipeline, Sig, Stage, eval_stages};
 use crate::{Error, Flags, Intent, Result};
 use std::sync::Arc;
 
@@ -479,20 +479,32 @@ fn grid_points(flags: Flags) -> u32 {
 fn sample(p: &Pipeline, grid: u32, b: &Budget) -> Result<Clut> {
     let dims = [grid; 3];
     let mut t = b.vec(Clut::size(&dims, 3, 3)? + 1)?;
-    for i in 0..grid * grid * grid {
-        let mut f: Floats = [0.0; MAX_CHANNELS];
-        for (f, c) in f
-            .iter_mut()
-            .zip([i / (grid * grid), i / grid % grid, i % grid])
-        {
-            *f = (f64::from(quantize_val(c, grid)) / 65535.0) as f32;
+    // The first curves see only `grid` values, so each is evaluated once.
+    let (curves, rest) = match p.stages.split_first() {
+        Some((s, rest)) => match &s.kind {
+            Kind::Curves(c) if c.len() == 3 => (Some(c), rest),
+            _ => (None, &p.stages[..]),
+        },
+        None => (None, &p.stages[..]),
+    };
+    let mut axis: Vec<[f32; 3]> = b.vec(grid as usize)?;
+    axis.extend((0..grid).map(|i| {
+        let v = (f64::from(quantize_val(i, grid)) / 65535.0) as f32;
+        curves.map_or([v; 3], |c| [0, 1, 2].map(|k| c[k].eval_float(v)))
+    }));
+    for x in &axis {
+        for y in &axis {
+            for z in &axis {
+                let mut f: Floats = [0.0; MAX_CHANNELS];
+                (f[0], f[1], f[2]) = (x[0], y[1], z[2]);
+                let o = eval_stages(rest, &f);
+                t.extend(
+                    o[..3]
+                        .iter()
+                        .map(|&v| saturate_word(f64::from(v) * 65535.0)),
+                );
+            }
         }
-        let o = p.eval_float(&f);
-        t.extend(
-            o[..3]
-                .iter()
-                .map(|&v| saturate_word(f64::from(v) * 65535.0)),
-        );
     }
     Clut::new(t, dims, 3, 3, b)
 }
