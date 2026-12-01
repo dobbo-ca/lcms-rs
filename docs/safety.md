@@ -1,6 +1,15 @@
 # Safety
 
-- `#![forbid(unsafe_code)]`: there is no `unsafe` in the crate.
+- `#![deny(unsafe_code)]`; the only `unsafe` is in `src/simd.rs`.
 - Non-test code denies `clippy::unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`.
 - Profile bytes are hostile. Offsets and sizes use checked arithmetic, and every allocation is booked
   against `Limits::max_alloc` first (see limits.md).
+
+## `unsafe` inventory
+
+| Where | What | Why it is sound | Tests |
+|---|---|---|---|
+| `simd::clut`, `simd::shaper` | the call of the AVX2 or NEON kernel (`#[target_feature]`, safe code inside) | `Tier::Avx2` and `Tier::Neon` are made only by `simd::detected`, which found the feature on the host | `opt::tests::words_equal_the_reference` and `shaper_kernels_agree`, the fuzz targets, the parity gate (with and without SIMD) |
+
+The kernels have no pointer and no unchecked index: they load from arrays through integers.
+`LCMS_SIMD=scalar` (read once) turns them off; CI runs the tests both ways.

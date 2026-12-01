@@ -30,7 +30,11 @@
 //! allocate ([`Error::AllocLimit`]), and `max_profile` the size of one profile
 //! ([`Error::ProfileSize`]). The `apply` calls allocate nothing. No thread is spawned; a
 //! [`Transform`] can be shared by any number of threads.
-#![forbid(unsafe_code)]
+#![deny(
+    unsafe_code,
+    unsafe_op_in_unsafe_fn,
+    clippy::undocumented_unsafe_blocks
+)]
 #![cfg_attr(
     not(test),
     deny(
@@ -57,6 +61,7 @@ mod options;
 mod pipeline;
 mod pow;
 mod profile;
+mod simd;
 mod transform;
 
 pub use error::Error;

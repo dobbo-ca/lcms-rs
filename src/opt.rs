@@ -28,7 +28,7 @@ pub(crate) enum Eval {
 }
 
 /// Entries of one table of [`Shaper::second`].
-const SECOND: usize = 16385;
+pub(crate) const SECOND: usize = 16385;
 
 /// `MatShaper8Data`.
 #[derive(Debug)]
@@ -37,9 +37,18 @@ pub(crate) struct Shaper {
     first: Vec<[[i32; 4]; 256]>,
     /// The offsets, with the rounding.
     off: [i32; 4],
-    /// Per output channel: 1.14 to a byte. 3 tables.
+    /// 1.14 to a byte, one table per different output curve.
     second: Vec<[u8; SECOND]>,
+    /// The table of each output channel.
+    which: [usize; 3],
 }
+
+/// See [`Shaper::tables`].
+pub(crate) type ShaperTables<'a> = (
+    &'a [[[i32; 4]; 256]; 3],
+    &'a [i32; 4],
+    [&'a [u8; SECOND]; 3],
+);
 
 impl Shaper {
     /// `SetMatShaper`.
@@ -70,8 +79,15 @@ impl Shaper {
             }
             first.push(t);
         }
-        let mut second = b.vec(3)?;
-        for c in c2.iter().take(3) {
+        // Equal curves share one table, which also keeps more of the cache free.
+        let mut second: Vec<[u8; SECOND]> = b.vec(3)?;
+        let mut which = [0; 3];
+        for (i, (c, w)) in c2.iter().zip(&mut which).enumerate() {
+            if i > 0 && Arc::ptr_eq(c, &c2[i - 1]) {
+                *w = second.len() - 1;
+                continue;
+            }
+            *w = second.len();
             let mut t = [0; SECOND];
             for (i, o) in t.iter_mut().enumerate() {
                 // FillSecondShaper
@@ -80,7 +96,7 @@ impl Shaper {
             }
             second.push(t);
         }
-        if first.len() != 3 || second.len() != 3 {
+        if first.len() != 3 || c2.len() != 3 {
             return Err(Error::Profile("matrix-shaper channels"));
         }
         let off = off
@@ -90,18 +106,25 @@ impl Shaper {
             first,
             off: [off[0], off[1], off[2], 0],
             second,
+            which,
         })
+    }
+
+    /// The input tables, the offsets and the output tables. Always there: `new` makes 3 of each.
+    pub(crate) fn tables(&self) -> Option<ShaperTables<'_>> {
+        let mut second = [self.second.first()?; 3];
+        for (o, &i) in second.iter_mut().zip(&self.which) {
+            *o = self.second.get(i)?;
+        }
+        Some((self.first.first_chunk()?, &self.off, second))
     }
 
     /// The function of one pixel.
     #[inline]
     pub(crate) fn pixel(&self) -> impl Fn([u8; 3]) -> [u8; 3] + '_ {
-        let first = self.first.first_chunk::<3>();
-        let second = self.second.first_chunk::<3>();
-        let off = self.off;
+        let tables = self.tables();
         move |p| {
-            // `new` makes 3 tables of each.
-            let (Some(first), Some(second)) = (first, second) else {
+            let Some((first, off, second)) = tables else {
                 return p;
             };
             let r = &first[0][usize::from(p[0])];
@@ -169,11 +192,16 @@ impl ClutEval {
         Ok(Self { clut, nodes, post })
     }
 
-    /// The 16-bit output of a pixel. The same as `tetrahedral16` (cmsintrp.c, cmsopt.c): the path
-    /// through the cell goes along the axes in the order of their fractions, which a sort of the
-    /// keys gives without a branch.
+    /// Are there curves after the CLUT?
+    pub(crate) fn has_post(&self) -> bool {
+        self.post.is_some()
+    }
+
+    /// The four nodes of a pixel and their weights, which the sum of products of `tetrahedral16`
+    /// (cmsintrp.c, cmsopt.c) is, modulo 2^32. The path through the cell goes along the axes in
+    /// the order of their fractions, which a sort of the keys gives without a branch.
     #[inline]
-    pub(crate) fn words(&self, p: [u8; 3]) -> [u16; 3] {
+    pub(crate) fn path(&self, p: [u8; 3]) -> ([[u16; 4]; 4], [i32; 4]) {
         let x = self.nodes[0][usize::from(p[0])];
         let y = self.nodes[1][usize::from(p[1])];
         let z = self.nodes[2][usize::from(p[2])];
@@ -185,19 +213,29 @@ impl ClutEval {
         let i2 = i1 + (mid & 0xffff) as usize;
         let i3 = i2 + (lo & 0xffff) as usize;
         let node = |i: usize| match self.clut.table.get(i..i + 4) {
-            Some(&[a, b, c, _]) => [a, b, c].map(i32::from),
+            Some(&[a, b, c, d]) => [a, b, c, d],
             // Not reached: every node has 4 entries.
-            _ => [0; 3],
+            _ => [0; 4],
         };
-        let [p0, p1, p2, p3] = [node(i0), node(i1), node(i2), node(i3)];
         let [r1, r2, r3] = [hi, mid, lo].map(|k| (k >> 16) as i32);
+        (
+            [node(i0), node(i1), node(i2), node(i3)],
+            [-r1, r1 - r2, r2 - r3, r3],
+        )
+    }
+
+    /// The 16-bit output of a pixel.
+    #[inline]
+    pub(crate) fn words(&self, p: [u8; 3]) -> [u16; 3] {
+        let (n, w) = self.path(p);
         let mut o = [0, 1, 2].map(|c| {
-            let rest = (p1[c] - p0[c])
-                .wrapping_mul(r1)
-                .wrapping_add((p2[c] - p1[c]).wrapping_mul(r2))
-                .wrapping_add((p3[c] - p2[c]).wrapping_mul(r3))
+            let [p0, p1, p2, p3] = [0, 1, 2, 3].map(|i| i32::from(n[i][c]));
+            let rest = (p0.wrapping_mul(w[0]))
+                .wrapping_add(p1.wrapping_mul(w[1]))
+                .wrapping_add(p2.wrapping_mul(w[2]))
+                .wrapping_add(p3.wrapping_mul(w[3]))
                 .wrapping_add(0x8001);
-            p0[c].wrapping_add(rest.wrapping_add(rest >> 16) >> 16) as u16
+            p0.wrapping_add(rest.wrapping_add(rest >> 16) >> 16) as u16
         });
         if let Some(c) = &self.post {
             for (o, c) in o.iter_mut().zip(c) {
@@ -599,6 +637,7 @@ fn resample(mut p: Pipeline, intent: Intent, flags: Flags, b: &Budget) -> Result
 mod tests {
     use super::*;
     use crate::interp::tetrahedral16;
+    use crate::simd;
 
     fn random(s: &mut u64) -> u64 {
         *s ^= *s << 13;
@@ -645,6 +684,58 @@ mod tests {
                     let step = at.map(|a| a.1 as usize);
                     tetrahedral16(&clut.table[base..], step, at.map(|a| a.2), &mut want);
                     assert_eq!(e.words(p), want, "{grid} {p:?}");
+                    // The SIMD kernel of this host, which has one (AVX2 or NEON) in CI.
+                    let [r, g, b] = want.map(from_16_to_8);
+                    let mut rgb = p;
+                    assert!(simd::clut::<3>(simd::detected(), &e, [0, 1, 2], &mut rgb));
+                    assert_eq!(rgb, [r, g, b], "{grid} {p:?}");
+                    let mut argb = [k as u8, p[2], p[1], p[0]];
+                    assert!(simd::clut::<4>(simd::detected(), &e, [3, 2, 1], &mut argb));
+                    assert_eq!(argb, [k as u8, b, g, r], "{grid} {p:?}");
+                }
+            }
+        }
+    }
+
+    /// The SIMD matrix-shaper against the scalar one, with matrices that clip and wrap.
+    #[test]
+    fn shaper_kernels_agree() {
+        let b = Budget::new(1 << 24);
+        let mut s = 88_172_645_463_325_252;
+        let table = |g: f64| {
+            let t = (0..256).map(|i| saturate_word((f64::from(i) / 255.0).powf(g) * 65535.0));
+            curve(t.collect(), &b).unwrap()
+        };
+        let c1 = [table(2.2), table(1.0), table(0.4)];
+        let same = table(0.45);
+        for (k, c2) in [
+            (1.0, [&same, &same, &same]),
+            (9.0, [&c1[0], &same, &same]),
+            (1e6, [&same, &c1[2], &c1[0]]),
+        ] {
+            let m = [
+                [0.9 * k, -0.3, 0.4],
+                [0.1, 0.8 * k, -0.2 * k],
+                [-0.5 * k, 0.3, 0.9],
+            ];
+            for off in [None, Some([0.02, -0.03, 0.5])] {
+                let e = Shaper::new(&c1, &m, off, &c2.map(Arc::clone), &b).unwrap();
+                let f = e.pixel();
+                for _ in 0..20_000 {
+                    let v = random(&mut s);
+                    let p = [v as u8, (v >> 8) as u8, (v >> 16) as u8];
+                    let mut rgb = p;
+                    assert!(simd::shaper::<3>(simd::detected(), &e, [0, 1, 2], &mut rgb));
+                    assert_eq!(rgb, f(p), "{p:?}");
+                    let mut rgba = [p[0], p[1], p[2], 7];
+                    assert!(simd::shaper::<4>(
+                        simd::detected(),
+                        &e,
+                        [0, 1, 2],
+                        &mut rgba
+                    ));
+                    let [r, g, b] = rgb;
+                    assert_eq!(rgba, [r, g, b, 7]);
                 }
             }
         }

@@ -82,18 +82,22 @@ fuzz_target!(|data: &[u8]| {
             Transform::new(src, dst, &options, &limits)
         })
     };
-    let Ok(t) = t else {
+    let Ok(mut t) = t else {
         return;
     };
     let mut rgb: Vec<u8> = (0..=255u8)
         .flat_map(|v| [v, v.wrapping_mul(7), v.wrapping_mul(31) ^ a])
         .collect();
     let mut rgba: Vec<u8> = rgb.chunks(3).flat_map(|p| [p[0], p[1], p[2], b]).collect();
+    let mut scalar = rgb.clone();
     capped(0, || {
         t.apply_rgb8(&mut rgb).unwrap();
         t.apply_image(PixelFormat::Rgba8, &mut rgba, 15, 16, 64)
             .unwrap();
     });
+    t.without_simd();
+    t.apply_rgb8(&mut scalar).unwrap();
+    assert!(rgb == scalar, "SIMD and scalar differ");
     for (y, (c, d)) in rgb.chunks(48).zip(rgba.chunks(64)).enumerate() {
         for x in 0..15 {
             assert_eq!(c[3 * x..3 * x + 3], d[4 * x..4 * x + 3], "{x} {y}");

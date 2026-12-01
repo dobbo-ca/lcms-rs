@@ -1,9 +1,11 @@
 //! Transforms (cmsxform.c).
 
-use crate::budget::Budget;
+use crate::budget::{Budget, SMALL};
 use crate::link::{Link, link};
+use crate::num::from_16_to_8;
 use crate::opt::{Eval, optimize};
 use crate::profile::{CLASS_ABSTRACT, CLASS_LINK, CLASS_NAMED, LAB, Profile, RGB, XYZ};
+use crate::simd::{self, Tier};
 use crate::{Error, Flags, Intent, Limits, PixelFormat, Result, TransformOptions};
 
 /// A transform from one RGB profile to another. It does not change after it is made, so one
@@ -11,6 +13,7 @@ use crate::{Error, Flags, Intent, Limits, PixelFormat, Result, TransformOptions}
 #[derive(Debug)]
 pub struct Transform {
     eval: Eval,
+    tier: Tier,
 }
 
 impl Transform {
@@ -78,9 +81,19 @@ impl Transform {
         if lut.inputs != 3 || lut.outputs != 3 {
             return Err(Error::Profile("channel count"));
         }
+        // The first call reads an environment variable.
+        b.book(SMALL)?;
         Ok(Self {
             eval: optimize(lut, intent, flags, b)?,
+            tier: simd::tier(),
         })
+    }
+
+    /// Turns the SIMD kernels off, for the fuzz target that compares them with the scalar code.
+    #[cfg(fuzzing)]
+    #[doc(hidden)]
+    pub fn without_simd(&mut self) {
+        self.tier = Tier::Scalar;
     }
 
     /// Converts a row of `TYPE_RGB_8` pixels in place.
@@ -149,8 +162,16 @@ impl Transform {
     fn run<const N: usize>(&self, places: [usize; 3], row: &mut [u8]) {
         match &self.eval {
             Eval::Identity => {}
-            Eval::Shaper(s) => each::<N>(places, row, s.pixel()),
-            Eval::Clut(c) => each::<N>(places, row, |p| c.words(p).map(crate::num::from_16_to_8)),
+            Eval::Shaper(s) => {
+                if !simd::shaper::<N>(self.tier, s, places, row) {
+                    each::<N>(places, row, s.pixel());
+                }
+            }
+            Eval::Clut(c) => {
+                if c.has_post() || !simd::clut::<N>(self.tier, c, places, row) {
+                    each::<N>(places, row, |p| c.words(p).map(from_16_to_8));
+                }
+            }
             e => each::<N>(places, row, |p| e.pixel(p)),
         }
     }

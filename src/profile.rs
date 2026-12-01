@@ -204,10 +204,9 @@ impl Profile {
         }
     }
 
-    /// The type and the reader (after the type base) of a tag: the part of `cmsReadTag` before
-    /// the type handler. `None` if lcms2 does not read it.
-    fn open(&self, sig: u32, types: &[u32]) -> Option<(u32, Io<'_>)> {
-        let Body::File { data, tags } = &self.body else {
+    /// `_cmsSearchTag`, with the links followed.
+    fn resolve(&self, sig: u32) -> Option<&Tag> {
+        let Body::File { tags, .. } = &self.body else {
             return None;
         };
         let find = |s: u32| tags.iter().find(|t| t.sig == s);
@@ -216,6 +215,24 @@ impl Profile {
         while t.linked != 0 {
             t = find(t.linked)?;
         }
+        Some(t)
+    }
+
+    /// Have two tags of the same kind the same data?
+    pub(crate) fn share_data(&self, a: u32, b: u32) -> bool {
+        match (self.resolve(a), self.resolve(b)) {
+            (Some(a), Some(b)) => a.offset == b.offset && a.size == b.size,
+            _ => false,
+        }
+    }
+
+    /// The type and the reader (after the type base) of a tag: the part of `cmsReadTag` before
+    /// the type handler. `None` if lcms2 does not read it.
+    fn open(&self, sig: u32, types: &[u32]) -> Option<(u32, Io<'_>)> {
+        let Body::File { data, .. } = &self.body else {
+            return None;
+        };
+        let t = self.resolve(sig)?;
         if t.size < 8 {
             return None;
         }
