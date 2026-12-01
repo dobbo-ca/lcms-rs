@@ -9,6 +9,8 @@ report=$2
 mkdir -p "$report" /tmp/p/synth /tmp/p/mut
 summary=$report/summary.md
 echo "# $part, $(uname -m), $(grep -m1 -E 'model name|CPU part' /proc/cpuinfo | cut -d: -f2-)" > "$summary"
+# The CLUT kernel of the Rust side depends on it.
+echo "CPUs with AVX-512: $(grep -cw avx512f /proc/cpuinfo || true)" >> "$summary"
 lcms-gen synth /tmp/p/synth
 cp /corpus/*.icc /tmp/p/synth/
 ls /tmp/p/synth/*.icc > /tmp/p/all.list
