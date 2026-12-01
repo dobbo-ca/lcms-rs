@@ -7,8 +7,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  # The checks run inside .github/ci/Dockerfile. A PR needs only `test`; the other jobs run on main
-  # and on workflow_dispatch.
+  # The checks run inside .github/ci/Dockerfile. A PR needs only `test` and `avx512-sde`; the other
+  # jobs run on main and on workflow_dispatch.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -25,6 +25,44 @@ jobs:
           cache-from: type=gha,scope=lcms-rs-test
           # A PR's cache is scoped to its ref, so no other PR could read it.
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=lcms-rs-test' || '' }}
+
+  # The AVX-512 kernel under Intel SDE: a hosted runner can lack AVX-512, and then `test` runs only
+  # the AVX2 kernels. LCMS_SIMD=avx512 makes the test `kernels_of_this_host` fail if AVX-512 is not
+  # detected. SDE is pinned by version and sha256. Only the test binary runs under it.
+  avx512-sde:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SDE_URL: https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
+      SDE_SHA256: 94e97d623fec54385686e1e7ba65ebc9941748c05ee451423948334892bf2b50
+      LCMS_SIMD: avx512
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sde.tar.xz" "$SDE_URL"
+          echo "$SDE_SHA256  $RUNNER_TEMP/sde.tar.xz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/sde"
+          tar -xJf "$RUNNER_TEMP/sde.tar.xz" -C "$RUNNER_TEMP/sde" --strip-components=1
+          # SDE attaches to the test process with ptrace.
+          sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: Unit tests on an emulated CPU with AVX-512 (-spr)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ runner.temp }}/sde/sde64 -spr --
+        run: |
+          set -o pipefail
+          cargo test --locked --release --lib -- --nocapture | tee "$RUNNER_TEMP/spr.log"
+          grep -q 'CLUT kernels tested: \[Avx2, Avx512\]' "$RUNNER_TEMP/spr.log"
+      - name: LCMS_SIMD=avx512 fails on an emulated CPU without AVX-512 (-hsw)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ runner.temp }}/sde/sde64 -hsw --
+        run: |
+          log="$RUNNER_TEMP/hsw.log"
+          if cargo test --locked --release --lib -- --nocapture kernels_of_this_host > "$log" 2>&1; then
+            cat "$log"; exit 1
+          fi
+          cat "$log"
+          grep -q 'LCMS_SIMD=avx512, but' "$log"
 
   arm64:
     if: github.event_name != 'pull_request'

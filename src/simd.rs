@@ -10,21 +10,37 @@ pub(crate) enum Tier {
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2,
+    /// AVX-512F for the CLUT, AVX2 for the rest.
+    #[cfg(target_arch = "x86_64")]
+    Avx512,
     #[cfg(target_arch = "aarch64")]
     Neon,
 }
 
-/// The best tier of this host.
-pub(crate) fn detected() -> Tier {
+/// The tiers of this host that have kernels, the best one last.
+pub(crate) fn kernels() -> [Option<Tier>; 2] {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        return Tier::Avx2;
+    {
+        let avx2 = std::arch::is_x86_feature_detected!("avx2");
+        let avx512 = avx2 && std::arch::is_x86_feature_detected!("avx512f");
+        [avx2.then_some(Tier::Avx2), avx512.then_some(Tier::Avx512)]
     }
     #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("neon") {
-        return Tier::Neon;
+    {
+        let neon = std::arch::is_aarch64_feature_detected!("neon");
+        [None, neon.then_some(Tier::Neon)]
     }
-    Tier::Scalar
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    [None, None]
+}
+
+/// The best tier of this host.
+pub(crate) fn detected() -> Tier {
+    kernels()
+        .into_iter()
+        .flatten()
+        .last()
+        .unwrap_or(Tier::Scalar)
 }
 
 /// The tier of this process.
@@ -49,13 +65,19 @@ pub(crate) fn clut<const N: usize>(
         Tier::Scalar => false,
         #[cfg(target_arch = "x86_64")]
         Tier::Avx2 => {
-            // SAFETY: `Tier::Avx2` is made only by `detected`, which found AVX2 on this host.
+            // SAFETY: `Tier::Avx2` is made only by `kernels`, which found AVX2 on this host.
             unsafe { x86::clut::<N>(e, places, row) }
+            true
+        }
+        #[cfg(target_arch = "x86_64")]
+        Tier::Avx512 => {
+            // SAFETY: `Tier::Avx512` is made only by `kernels`, which found AVX-512F on this host.
+            unsafe { x86::clut_512::<N>(e, places, row) }
             true
         }
         #[cfg(target_arch = "aarch64")]
         Tier::Neon => {
-            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            // SAFETY: `Tier::Neon` is made only by `kernels`, which found NEON on this host.
             unsafe { neon::clut::<N>(e, places, row) }
             true
         }
@@ -76,14 +98,14 @@ pub(crate) fn shaper<const N: usize>(
     match tier {
         Tier::Scalar => false,
         #[cfg(target_arch = "x86_64")]
-        Tier::Avx2 => {
-            // SAFETY: `Tier::Avx2` is made only by `detected`, which found AVX2 on this host.
+        Tier::Avx2 | Tier::Avx512 => {
+            // SAFETY: both are made only by `kernels`, which found AVX2 on this host.
             unsafe { x86::shaper::<N>(t, places, row) }
             true
         }
         #[cfg(target_arch = "aarch64")]
         Tier::Neon => {
-            // SAFETY: `Tier::Neon` is made only by `detected`, which found NEON on this host.
+            // SAFETY: `Tier::Neon` is made only by `kernels`, which found NEON on this host.
             unsafe { neon::shaper::<N>(t, places, row) }
             true
         }
@@ -114,7 +136,10 @@ mod x86 {
         _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_slli_epi32,
         _mm_srai_epi32, _mm_srli_epi32, _mm_sub_epi32, _mm_unpacklo_epi64, _mm256_add_epi32,
         _mm256_blend_epi32, _mm256_castsi256_si128, _mm256_cvtepu16_epi32,
-        _mm256_extracti128_si256, _mm256_mullo_epi32, _mm256_set1_epi32,
+        _mm256_extracti128_si256, _mm256_mullo_epi32, _mm256_set_epi64x, _mm256_set1_epi32,
+        _mm512_castsi128_si512, _mm512_castsi512_si128, _mm512_castsi512_si256,
+        _mm512_cvtepu16_epi32, _mm512_extracti64x4_epi64, _mm512_mullo_epi32,
+        _mm512_permutexvar_epi32, _mm512_set_epi32,
     };
 
     #[target_feature(enable = "avx2")]
@@ -146,6 +171,50 @@ mod x86 {
                 byte(second[1], (two >> 32) as u32),
                 byte(second[2], _mm_extract_epi32::<2>(l) as u32),
             ];
+        }
+    }
+
+    /// [`clut`] with the four nodes in one register.
+    #[target_feature(enable = "avx512f,avx2")]
+    pub(super) fn clut_512<const N: usize>(e: &ClutEval, [r, g, b]: [usize; 3], row: &mut [u8]) {
+        let lanes = _mm512_set_epi32(3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0);
+        for p in row.as_chunks_mut::<N>().0 {
+            let (n, w) = e.path([p[r], p[g], p[b]]);
+            let nodes = _mm512_cvtepu16_epi32(_mm256_set_epi64x(
+                pack(n[3]) as i64,
+                pack(n[2]) as i64,
+                pack(n[1]) as i64,
+                pack(n[0]) as i64,
+            ));
+            let w = _mm512_permutexvar_epi32(lanes, _mm512_castsi128_si512(load(&w)));
+            let sum = _mm512_mullo_epi32(nodes, w);
+            let sum = _mm256_add_epi32(
+                _mm512_castsi512_si256(sum),
+                _mm512_extracti64x4_epi64::<1>(sum),
+            );
+            let rest = _mm_add_epi32(
+                _mm_add_epi32(
+                    _mm256_castsi256_si128(sum),
+                    _mm256_extracti128_si256::<1>(sum),
+                ),
+                _mm_set1_epi32(0x8001),
+            );
+            let rest = _mm_srai_epi32::<16>(_mm_add_epi32(rest, _mm_srai_epi32::<16>(rest)));
+            let v = _mm_and_si128(
+                _mm_add_epi32(_mm512_castsi512_si128(nodes), rest),
+                _mm_set1_epi32(0xffff),
+            );
+            // FROM_16_TO_8: v * 65281 + 8388608, the high byte.
+            let v = _mm_add_epi32(
+                _mm_sub_epi32(_mm_slli_epi32::<16>(v), _mm_slli_epi32::<8>(v)),
+                _mm_add_epi32(v, _mm_set1_epi32(0x80_0000)),
+            );
+            let v = _mm_shuffle_epi8(
+                _mm_srli_epi32::<24>(v),
+                _mm_setr_epi8(0, 4, 8, 12, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1),
+            );
+            let [a, c, d, _] = _mm_cvtsi128_si32(v).to_le_bytes();
+            [p[r], p[g], p[b]] = [a, c, d];
         }
     }
 
@@ -264,6 +333,23 @@ mod neon {
                 vgetq_lane_u8::<7>(v),
                 vgetq_lane_u8::<11>(v),
             ];
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Says which kernels this host has. CI sets LCMS_SIMD=avx512 where AVX-512 must be there.
+    #[test]
+    fn kernels_of_this_host() {
+        let k = super::kernels();
+        println!("kernels of this host: {k:?}");
+        if std::env::var("LCMS_SIMD").is_ok_and(|v| v == "avx512") {
+            assert_eq!(
+                format!("{:?}", super::detected()),
+                "Avx512",
+                "LCMS_SIMD=avx512, but the host has {k:?}"
+            );
         }
     }
 }
