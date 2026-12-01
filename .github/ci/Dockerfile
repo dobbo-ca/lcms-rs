@@ -58,7 +58,8 @@ RUN cd /usr/local/bin && gcc -O2 -Wall -Wextra -o lcms-gen /c/gen.c -lm \
     && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-default /c/oracle.c /b/default.a -lm -lpthread \
     && gcc -O2 -Wall -I/lcms2/include -o lcms-oracle-c-zero /c/oracle.c /b/zero.a -lm -lpthread \
     && gcc -O2 -fsanitize=address -I/lcms2/include -o lcms-oracle-c-asan /c/oracle.c /b/asan.a -lm -lpthread \
-    && clang -O1 -g -fsanitize=memory -fsanitize-memory-track-origins=2 -I/lcms2/include -o lcms-oracle-c-msan /c/oracle.c /b/msan.a -lm -lpthread
+    && clang -O1 -g -fsanitize=memory -fsanitize-memory-track-origins=2 -I/lcms2/include -o lcms-oracle-c-msan /c/oracle.c /b/msan.a -lm -lpthread \
+    && gcc -O2 -Wall -I/lcms2/include -o lcms-bench-c /c/bench.c /b/default.a -lm -lpthread
 
 # The gate (tests/parity/run.sh), native on each architecture. The stage does not fail on a
 # difference: the report is the build output, and the workflow fails on its status file.
@@ -73,6 +74,20 @@ RUN mkdir -p /report && { sh tests/parity/run.sh $PART /report; echo $? > /repor
 
 FROM scratch AS parity-report
 COPY --from=parity /report /
+
+# Benchmark (bench.yml): one container, so the ratio compares the same machine. BENCH_RUN changes
+# per run, so a cache hit does not reuse an old timing. In A/B mode the workflow puts the base
+# source into base/.
+FROM src AS bench
+COPY --from=c-oracle /usr/local/bin/lcms-gen /usr/local/bin/lcms-bench-c /usr/local/bin/
+RUN cargo build --locked --release --example bench && cp target/release/examples/bench /usr/local/bin/lcms-bench-rust
+RUN if [ -d base ]; then cp examples/bench.rs base/examples/bench.rs && cd base \
+      && cargo build --locked --release --example bench && cp target/release/examples/bench /usr/local/bin/lcms-bench-base; fi
+ARG BENCH_RUN=0
+RUN echo "run $BENCH_RUN" && sh tests/parity/bench.sh /report
+
+FROM scratch AS bench-report
+COPY --from=bench /report /
 
 # Fuzzing (fuzz.yml): nightly and cargo-fuzz, with the targets built into the image (with
 # AddressSanitizer, the cargo-fuzz default). The workflow runs it with `docker create` + `docker start`,
