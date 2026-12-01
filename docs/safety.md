@@ -9,7 +9,7 @@
 
 | Where | What | Why it is sound | Tests |
 |---|---|---|---|
-| `simd::clut` | the call of the AVX2 or NEON kernel (`#[target_feature]`, safe code inside) | `Tier::Avx2` and `Tier::Neon` are made only by `simd::detected`, which found the feature on the host | `opt::tests::words_equal_the_reference`, the fuzz targets, the parity gate |
+| `simd::clut`, `simd::shaper` | the call of the AVX2 or NEON kernel (`#[target_feature]`, safe code inside) | `Tier::Avx2` and `Tier::Neon` are made only by `simd::detected`, which found the feature on the host | `opt::tests::words_equal_the_reference` and `shaper_kernels_agree`, the fuzz targets, the parity gate (with and without SIMD) |
 
 The kernels have no pointer and no unchecked index: they load from arrays through integers.
 `LCMS_SIMD=scalar` (read once) turns them off; CI runs the tests both ways.

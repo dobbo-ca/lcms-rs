@@ -25,6 +25,20 @@ pub(crate) struct Curve {
 struct Segment {
     kind: i32,
     p: [f64; 7],
+    /// The break point of type -4, which does not depend on the argument.
+    disc: f64,
+}
+
+impl Segment {
+    fn new(kind: i32, p: [f64; 7]) -> Self {
+        let e = p[1] * p[4] + p[2];
+        let disc = if kind != -4 || e < 0.0 {
+            0.0
+        } else {
+            pow(e, p[0])
+        };
+        Self { kind, p, disc }
+    }
 }
 
 impl Curve {
@@ -46,7 +60,7 @@ impl Curve {
         };
         let mut c = Self {
             table: b.vec(n as usize)?,
-            seg: Some(Segment { kind, p }),
+            seg: Some(Segment::new(kind, p)),
         };
         for i in 0..n {
             let r = f64::from(i) / f64::from(n - 1);
@@ -63,7 +77,7 @@ impl Curve {
             return MINUS_INF;
         };
         if r > MINUS_INF && r <= PLUS_INF {
-            let v = eval_parametric(s.kind, &s.p, r);
+            let v = eval_parametric(s, r);
             // C asks `isinf` first, which is true for both signs: its branch for -infinity is dead.
             return if v.is_infinite() { PLUS_INF } else { v };
         }
@@ -195,9 +209,10 @@ pub(crate) fn lerp_1d(t: &[u16], v: u16) -> u16 {
 }
 
 /// `DefaultEvalParametricFn`, types 1 to 5 and their inverses.
-fn eval_parametric(kind: i32, p: &[f64; 7], r: f64) -> f64 {
+fn eval_parametric(s: &Segment, r: f64) -> f64 {
+    let p = &s.p;
     let zero = |v: f64| v.abs() < DET_TOLERANCE;
-    match kind {
+    match s.kind {
         1 => {
             if r < 0.0 {
                 if zero(p[0] - 1.0) { r } else { 0.0 }
@@ -277,9 +292,7 @@ fn eval_parametric(kind: i32, p: &[f64; 7], r: f64) -> f64 {
             if zero(p[0]) || zero(p[1]) || zero(p[3]) {
                 return 0.0;
             }
-            let e = p[1] * p[4] + p[2];
-            let disc = if e < 0.0 { 0.0 } else { pow(e, p[0]) };
-            if r >= disc {
+            if r >= s.disc {
                 (pow(r, 1.0 / p[0]) - p[2]) / p[1]
             } else {
                 r / p[3]
