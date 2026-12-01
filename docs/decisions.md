@@ -14,3 +14,9 @@
    costs time when a transform is made, and keeps a `Profile` small and immutable.
 9. The one-pixel cache of lcms2 is not ported. It cannot change a result.
 10. Gray profiles and gray pixels are a later step, if they are wanted.
+11. Each speed change has its own PR and A/B run. The PRs were stacked, so that the full parity gate
+    ran once on the tip, and each stack went to main as one squash commit.
+12. Dropped after a measurement (under 1%, or slower on one architecture): a fixed 3 x 3 matrix stage,
+    a tetrahedral loop of fixed length, a CLUT stage for 3 channels in and out.
+13. The speed work stopped when the last trials were in the range of 1% to 2% on the path with
+    `NOOPTIMIZE`. No case is slower than lcms2 C in the final run (benchmarks.md).
