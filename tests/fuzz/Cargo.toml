@@ -20,3 +20,15 @@ path = "fuzz_targets/transform.rs"
 test = false
 doc = false
 bench = false
+
+# Needs the C library that the CI image builds (LCMS2SHIM_DIR).
+[[bin]]
+name = "differential"
+path = "fuzz_targets/differential.rs"
+required-features = ["oracle"]
+test = false
+doc = false
+bench = false
+
+[features]
+oracle = []

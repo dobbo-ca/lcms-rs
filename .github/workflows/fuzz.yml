@@ -8,7 +8,8 @@ on:
         default: '600'
       target:
         description: The fuzz target
-        default: transform
+        type: choice
+        options: [transform, differential]
 permissions:
   contents: read
 # A new run waits for the one before it; it does not cancel it.
@@ -19,13 +20,17 @@ jobs:
   fuzz:
     strategy:
       fail-fast: false
+      # The weekly run goes one job at a time. The image build uses no cache mount.
+      max-parallel: ${{ inputs.target && 2 || 1 }}
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # The weekly run takes all targets.
+        target: ${{ fromJSON(inputs.target && format('["{0}"]', inputs.target) || '["transform", "differential"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
       MAX_TOTAL_TIME: ${{ inputs.max_total_time || '600' }}
-      TARGET: ${{ inputs.target || 'transform' }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -48,10 +53,10 @@ jobs:
       - run: |
           mkdir -p "corpus/$TARGET"
           docker create --name fuzz -e MAX_TOTAL_TIME -e TARGET lcms-fuzz:local sh -c '
-            mkdir -p tests/fuzz/seeds &&
-            cargo +nightly-2026-11-15 fuzz run --fuzz-dir tests/fuzz $TARGET \
+            if [ $TARGET = differential ]; then mem="-rss_limit_mb=4096 -malloc_limit_mb=1200"; else mem="-rss_limit_mb=2048 -malloc_limit_mb=512"; fi
+            cargo +nightly-2026-11-15 fuzz run --fuzz-dir tests/fuzz --features oracle $TARGET \
               tests/fuzz/corpus/$TARGET tests/fuzz/seeds -- \
-              -max_total_time=$MAX_TOTAL_TIME -max_len=65536 -timeout=120 -rss_limit_mb=2048 -malloc_limit_mb=512'
+              -max_total_time=$MAX_TOTAL_TIME -max_len=65536 -timeout=120 $mem'
           docker cp corpus fuzz:/src/tests/fuzz/
           docker start -a fuzz
       - if: failure()
