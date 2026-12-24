@@ -67,7 +67,7 @@ floor (`CMS_DONT_USE_FAST_FLOOR` not set), glibc `pow`.
 
 - `-ffp-contract=off`: without it gcc joins a product and a sum into one fused multiply-add on
   arm64, where the result depends on the compiler and its version. Rust never does that. The
-  reference does the same arithmetic on both architectures, and so does this crate. The report
+  reference does the same arithmetic on both architectures, and so does this crate. The arm64 report
   counts how many lines differ from a build with the compiler's default.
 - `pow`: the only libm function in the paths in scope. glibc has variants with and without fused
   multiply-add and picks one at run time, so lcms2 itself can differ between hosts in the last bit

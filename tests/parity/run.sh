@@ -86,15 +86,18 @@ sample)
         status=1
     fi
     # Not a gate: how often a C build with the compiler's default contraction (fused multiply-add on
-    # arm64) differs from the reference build.
-    echo "## Information: gcc default -ffp-contract against off" >> "$summary"
-    grep -E -- "$few" /tmp/p/all.list > /tmp/p/few.list
-    for mode in sample full; do
-        each lcms-oracle-c $mode /tmp/p/a.txt < /tmp/p/few.list
-        each lcms-oracle-c-default $mode /tmp/p/b.txt < /tmp/p/few.list
-        sort /tmp/p/a.txt > /tmp/p/a.sorted && sort /tmp/p/b.txt > /tmp/p/b.sorted
-        echo "$mode: $(comm -23 /tmp/p/a.sorted /tmp/p/b.sorted | wc -l) of $(wc -l < /tmp/p/a.sorted) lines differ" >> "$summary"
-    done
+    # arm64) differs from the reference build. Skipped on x86_64: its baseline has no fused
+    # multiply-add.
+    if [ "$(uname -m)" != x86_64 ]; then
+        echo "## Information: gcc default -ffp-contract against off" >> "$summary"
+        grep -E -- "$few" /tmp/p/all.list > /tmp/p/few.list
+        for mode in sample full; do
+            each lcms-oracle-c $mode /tmp/p/a.txt < /tmp/p/few.list
+            each lcms-oracle-c-default $mode /tmp/p/b.txt < /tmp/p/few.list
+            sort /tmp/p/a.txt > /tmp/p/a.sorted && sort /tmp/p/b.txt > /tmp/p/b.sorted
+            echo "$mode: $(comm -23 /tmp/p/a.sorted /tmp/p/b.sorted | wc -l) of $(wc -l < /tmp/p/a.sorted) lines differ" >> "$summary"
+        done
+    fi
     ;;
 full)
     gate "All 2^24 colours to sRGB: HIGHRESPRECALC and no flags, all intents" full lcms-oracle-c /tmp/p/all.list

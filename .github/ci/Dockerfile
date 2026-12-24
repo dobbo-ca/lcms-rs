@@ -64,9 +64,12 @@ RUN cd /usr/local/bin && gcc -O2 -Wall -Wextra -o lcms-gen /c/gen.c -lm \
 
 # The gate (tests/parity/run.sh), native on each architecture. The stage does not fail on a
 # difference: the report is the build output, and the workflow fails on its status file.
-FROM src AS parity
+FROM toolchain AS parity-tools
 RUN apt-get update && apt-get install -y --no-install-recommends libasan8 llvm && rm -rf /var/lib/apt/lists/*
 ENV MSAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer
+
+FROM parity-tools AS parity
+COPY . .
 COPY --from=c-oracle /usr/local/bin/ /usr/local/bin/
 COPY --from=c-oracle /corpus /corpus
 RUN cargo build --locked --release --example oracle && cp target/release/examples/oracle /usr/local/bin/lcms-oracle
