@@ -1,7 +1,6 @@
 name: ci
+# PR CI: pr.yml calls this from a /ci comment. No trigger on a PR or on push.
 on:
-  pull_request: {}
-  push: { branches: [main] }
   workflow_dispatch: {}
   workflow_call:
     inputs:
@@ -17,8 +16,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ inputs.ref || (github.ref == 'refs/heads/main' && github.sha || github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
-  # The checks run inside .github/ci/Dockerfile. A PR needs only `test` and `avx512-sde`; the other
-  # jobs run on main, on workflow_dispatch and in /ci (pr.yml).
+  # The checks run inside .github/ci/Dockerfile. All jobs run in /ci and on workflow_dispatch.
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -39,8 +37,8 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=lcms-rs-test
-          # A PR's cache is scoped to its ref, so no other PR could read it. A /ci run can only read.
-          cache-to: ${{ github.event_name != 'pull_request' && github.event_name != 'issue_comment' && 'type=gha,mode=max,scope=lcms-rs-test' || '' }}
+          # A /ci run can only read the cache: ci-cache.yml saves it on main.
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=lcms-rs-test' || '' }}
 
   # The AVX-512 kernel under Intel SDE: a hosted runner can lack AVX-512, and then `test` runs only
   # the AVX2 kernels. LCMS_SIMD=avx512 makes the test `kernels_of_this_host` fail if AVX-512 is not
@@ -81,7 +79,6 @@ jobs:
           grep -q 'LCMS_SIMD=avx512, but' "$log"
 
   arm64:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
     steps:
@@ -101,12 +98,11 @@ jobs:
           push: false
           outputs: type=cacheonly
           cache-from: type=gha,scope=lcms-rs-arm64
-          cache-to: ${{ github.event_name != 'issue_comment' && 'type=gha,mode=max,scope=lcms-rs-arm64' || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && 'type=gha,mode=max,scope=lcms-rs-arm64' || '' }}
 
   # lcms2 2.12 C and examples/oracle.rs convert the same pixels with the same profiles
   # (tests/parity/run.sh), on native runners of both architectures.
   parity:
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +128,7 @@ jobs:
           build-args: PART=${{ matrix.part }}
           outputs: type=local,dest=parity-out
           cache-from: type=gha,scope=lcms-rs-parity-${{ matrix.os }}
-          cache-to: ${{ github.event_name != 'issue_comment' && matrix.part == 'sample' && format('type=gha,mode=max,scope=lcms-rs-parity-{0}', matrix.os) || '' }}
+          cache-to: ${{ github.event_name == 'workflow_dispatch' && matrix.part == 'sample' && format('type=gha,mode=max,scope=lcms-rs-parity-{0}', matrix.os) || '' }}
       - if: always()
         run: '[ ! -f parity-out/summary.md ] || cat parity-out/summary.md >> "$GITHUB_STEP_SUMMARY"'
       - if: always()

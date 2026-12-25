@@ -68,6 +68,10 @@ FROM toolchain AS parity-tools
 RUN apt-get update && apt-get install -y --no-install-recommends libasan8 llvm && rm -rf /var/lib/apt/lists/*
 ENV MSAN_SYMBOLIZER_PATH=/usr/bin/llvm-symbolizer
 
+# Cache warm-up (ci-cache.yml): the parity layers that do not change with each commit.
+FROM parity-tools AS warm-parity
+COPY --from=c-oracle /usr/local/bin/ /usr/local/bin/
+
 FROM parity-tools AS parity
 COPY . .
 COPY --from=c-oracle /usr/local/bin/ /usr/local/bin/
