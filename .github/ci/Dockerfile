@@ -1,7 +1,9 @@
 # CI image: everything runs here, built with docker buildx on GitHub-hosted runners (ubuntu-24.04 for
 # x86_64, ubuntu-24.04-arm for the native arm64 stages). The crate has no dependency, so no stage
 # needs a token. Tools are installed before `COPY . .`, so a new commit does not install them again.
-FROM rust:1.99.1-bookworm AS toolchain
+FROM rust:1.100.1-bookworm AS toolchain
+# Docker Hub has no rust:1.101 image yet, so rustup installs the compiler.
+RUN rustup toolchain install 1.101.0 --profile minimal -c rustfmt,clippy && rustup default 1.101.0
 ARG TARGETARCH
 RUN rustup component add rustfmt clippy && rustup target add aarch64-unknown-linux-gnu \
     && if [ "$TARGETARCH" = amd64 ]; then \
