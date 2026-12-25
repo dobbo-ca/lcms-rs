@@ -78,7 +78,9 @@ COPY --from=c-oracle /usr/local/bin/ /usr/local/bin/
 COPY --from=c-oracle /corpus /corpus
 RUN cargo build --locked --release --example oracle && cp target/release/examples/oracle /usr/local/bin/lcms-oracle
 ARG PART=sample
-RUN mkdir -p /report && { sh tests/parity/run.sh $PART /report; echo $? > /report/status; }
+ARG SHARD=1
+ARG SHARDS=1
+RUN mkdir -p /report && { sh tests/parity/run.sh $PART /report $SHARD $SHARDS; echo $? > /report/status; }
 
 FROM scratch AS parity-report
 COPY --from=parity /report /
