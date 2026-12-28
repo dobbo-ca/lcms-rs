@@ -150,9 +150,9 @@ impl Curve {
         let ascending = !self.is_descending();
         let (mut slope, mut icept) = (0.0, 0.0);
         let last = (self.table.len() as u32).wrapping_sub(1);
-        for i in 0..GRID {
+        for (i, cell) in (0..GRID).zip(self.intervals()) {
             let y = f64::from(i) * 65535.0 / f64::from(GRID - 1);
-            if let Some(j) = self.interval(y) {
+            if let Some(j) = (cell as usize).checked_sub(1) {
                 let x1 = f64::from(self.table[j]);
                 let x2 = f64::from(self.table[j + 1]);
                 let y1 = (j as f64 * 65535.0) / f64::from(last);
@@ -173,18 +173,26 @@ impl Curve {
         }))
     }
 
-    /// `GetInterval`: the cell that holds the value `v`.
-    fn interval(&self, v: f64) -> Option<usize> {
+    /// `GetInterval` for every sample of `reverse` at once: 1 + the cell that holds the value
+    /// `i * 65535 / (GRID - 1)`, or 0. An ascending table takes the last such cell, any other the
+    /// first. A cell marks its own samples, so a monotonic table costs one pass, not one per sample.
+    fn intervals(&self) -> [u32; GRID as usize] {
         let t = &self.table;
-        let holds = |w: &[u16]| {
-            let (lo, hi) = (w[0].min(w[1]), w[0].max(w[1]));
-            v >= f64::from(lo) && v <= f64::from(hi)
+        let mut cells = [0; GRID as usize];
+        let mut mark = |(j, w): (usize, &[u16])| {
+            let (lo, hi) = (u32::from(w[0].min(w[1])), u32::from(w[0].max(w[1])));
+            // The first sample at or above `lo`, and the one after the last at or below `hi`.
+            let from = (lo * (GRID - 1)).div_ceil(65535) as usize;
+            let to = (hi * (GRID - 1) / 65535) as usize + 1;
+            cells[from..to].fill(j as u32 + 1);
         };
-        if t.first()? < t.last()? {
-            t.windows(2).rposition(holds)
+        // The cell marked last wins.
+        if t.first() < t.last() {
+            t.windows(2).enumerate().for_each(&mut mark);
         } else {
-            t.windows(2).position(holds)
+            t.windows(2).enumerate().rev().for_each(&mut mark);
         }
+        cells
     }
 }
 
@@ -361,6 +369,47 @@ mod tests {
         assert_eq!((r.table[0], r.table[4095]), (0, 0xffff));
         let d = Curve::table(vec![0xffff, 0], &b()).unwrap().unwrap();
         assert!(d.is_descending() && d.is_monotonic() && !d.is_linear());
+    }
+
+    /// `intervals` against the search of `GetInterval`, sample by sample.
+    #[test]
+    fn intervals_equal_the_search() {
+        let mut s = 88_172_645_463_325_252u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for n in [1, 2, 3, 17, 256, 4096, 5000] {
+            for shape in 0..4 {
+                let table: Vec<u16> = (0..n)
+                    .map(|i| {
+                        let ramp = (i * 65535 / n.max(2)) as u16;
+                        match shape {
+                            0 => next() as u16,
+                            1 => ramp.saturating_add((next() % 64) as u16),
+                            2 => 0xffff - ramp,
+                            _ => [0, 7, 0x8000, 0xffff][next() as usize % 4],
+                        }
+                    })
+                    .collect();
+                let c = Curve::table(table, &b()).unwrap().unwrap();
+                let t = &c.table;
+                for (i, got) in c.intervals().into_iter().enumerate() {
+                    let v = i as f64 * 65535.0 / f64::from(GRID - 1);
+                    let holds = |w: &[u16]| {
+                        v >= f64::from(w[0].min(w[1])) && v <= f64::from(w[0].max(w[1]))
+                    };
+                    let want = if t.first() < t.last() {
+                        t.windows(2).rposition(holds)
+                    } else {
+                        t.windows(2).position(holds)
+                    };
+                    assert_eq!(got as usize, want.map_or(0, |j| j + 1), "{n} {shape} {i}");
+                }
+            }
+        }
     }
 
     /// lcms2 maps both infinities to +1E22.
